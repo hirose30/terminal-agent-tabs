@@ -43,6 +43,8 @@ export class ClaudeSessionView extends ItemView {
 	fitAddon: FitAddon | null = null;
 	// Phase 4: scrollback serialization for repaint on restore.
 	private serializeAddon: SerializeAddon | null = null;
+	private webglAddon: WebglAddon | null = null;
+	private webglLoadFailed: boolean = false;
 	private scrollbackDirty: boolean = false;
 	headerText: string = 'Coding Session';
 	private terminalContainer: HTMLElement | null = null;
@@ -291,7 +293,7 @@ export class ClaudeSessionView extends ItemView {
 		});
 
 		this.registerOsc52ClipboardSync();
-		this.loadWebglRenderer();
+		this.applyRendererSetting();
 		this.loadSerializeAddon();
 
 		this.fitAddon.fit();
@@ -501,17 +503,45 @@ export class ClaudeSessionView extends ItemView {
 		await this.plugin.sessionManager.terminateSession(this.sessionId);
 	}
 
+	/**
+	 * Loads or disposes the WebGL addon to match the current setting; safe to call
+	 * repeatedly. Returns whether the renderer actually changed this call — callers
+	 * should skip a subsequent clearTextureAtlas() when it did, since a freshly loaded
+	 * addon may have just acquired an atlas shared with other open tabs (xtermjs/xterm.js#6014),
+	 * and clearing it immediately would corrupt those tabs rather than this one.
+	 */
+	private applyRendererSetting(): boolean {
+		if (!this.terminal) return false;
+		const shouldUseWebgl = this.plugin.settings.enableWebglRenderer;
+		if (shouldUseWebgl === !!this.webglAddon) return false;
+		if (shouldUseWebgl) {
+			// Don't keep retrying in an environment where WebGL2 genuinely isn't
+			// available — xterm's addon manager has no rollback for a failed
+			// activate(), so repeated attempts would accumulate dead registrations.
+			if (this.webglLoadFailed) return false;
+			this.loadWebglRenderer();
+		} else {
+			this.webglAddon?.dispose();
+			this.webglAddon = null;
+			this.webglLoadFailed = false;
+		}
+		return true;
+	}
+
 	private loadWebglRenderer(): void {
 		if (!this.terminal) return;
 		try {
 			const webglAddon = new WebglAddon();
 			webglAddon.onContextLoss(() => {
-				// Fall back to canvas renderer if WebGL context is lost
+				// Fall back to the DOM renderer if the WebGL context is lost
 				webglAddon.dispose();
+				if (this.webglAddon === webglAddon) this.webglAddon = null;
 			});
 			this.terminal.loadAddon(webglAddon);
+			this.webglAddon = webglAddon;
 		} catch (e) {
-			console.debug('[TerminalAgentTabs] WebGL renderer not available, using canvas fallback:', e);
+			this.webglLoadFailed = true;
+			console.debug('[TerminalAgentTabs] WebGL renderer not available, using DOM fallback:', e);
 		}
 	}
 
@@ -710,6 +740,8 @@ export class ClaudeSessionView extends ItemView {
 	applyTerminalAppearanceSettings(options?: { resetFontSize?: boolean }): void {
 		if (!this.terminal) return;
 
+		const rendererChanged = this.applyRendererSetting();
+
 		const resetFontSize = options?.resetFontSize ?? false;
 		const effectiveFontSize = resetFontSize
 			? this.plugin.settings.defaultFontSize
@@ -722,7 +754,9 @@ export class ClaudeSessionView extends ItemView {
 		this.terminal.options.rescaleOverlappingGlyphs = !this.plugin.settings.terminalCustomGlyphs;
 		this.terminal.options.fontSize = effectiveFontSize;
 		this.terminal.options.theme = buildTerminalTheme(this.plugin.settings.terminalThemeName);
-		this.terminal.clearTextureAtlas();
+		if (!rendererChanged) {
+			this.terminal.clearTextureAtlas();
+		}
 		this.plugin.sessionManager.updateSessionFontSize(this.sessionId, Number(effectiveFontSize));
 
 		if (this.fitAddon) {

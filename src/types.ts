@@ -86,6 +86,15 @@ export interface ClaudeCodeTabsSettings {
 	defaultFontSize: number;
 	terminalFontFamily: string;
 	terminalCustomGlyphs: boolean;
+	/**
+	 * xterm's WebGL renderer shares one GPU glyph atlas across every terminal with
+	 * matching font/theme (xtermjs/xterm.js#6014). Clearing it from one tab (e.g. a
+	 * font-size change) can leave sibling tabs showing garbled or stale glyphs until
+	 * something forces their own full redraw — CJK-heavy sessions hit this often
+	 * since their huge glyph set fills the shared atlas fast. Off falls back to the
+	 * DOM renderer, which doesn't share an atlas this way.
+	 */
+	enableWebglRenderer: boolean;
 	enableOsc52ClipboardSync: boolean;
 	/** Inject OSC 7 cwd reporting into spawned zsh shells so restore tracks the live directory. */
 	enableShellCwdTracking: boolean;
@@ -131,6 +140,7 @@ export const DEFAULT_SETTINGS: ClaudeCodeTabsSettings = {
 	defaultFontSize: 14,
 	terminalFontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
 	terminalCustomGlyphs: true,
+	enableWebglRenderer: true,
 	enableOsc52ClipboardSync: true,
 	enableShellCwdTracking: true,
 	enableHookNotifications: false,
