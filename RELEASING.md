@@ -54,3 +54,15 @@ after the audit gate passes.
   not on `main`, the tag exists, or `manifest.version` doesn't match the argument.
 - An untracked directory (e.g. `.codex/`) makes the tree dirty and blocks the
   audit — keep such agent-local dirs gitignored.
+
+## Known accepted recommendation: no artifact attestations
+
+The Obsidian plugin review has flagged (1.1.1 and again at 1.2.1) that release
+assets (`main.js`, `styles.css`) have no GitHub artifact attestations. This is a
+**Recommendation**, not a blocker, and it's intentionally not addressed:
+attestations are signed via GitHub Actions' OIDC identity (Sigstore/Fulcio) —
+that's the whole point, proving a CI runner (not a local machine) produced the
+artifact — so there's no way to satisfy it without adding a GitHub Actions
+workflow to the release path. Releasing stays fully local (`release.sh`) by
+choice, so this recommendation is knowingly left unaddressed. Decided
+2026-08-16.
