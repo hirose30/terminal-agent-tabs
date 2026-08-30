@@ -14,6 +14,7 @@ export interface LegacySettingsShape {
 	defaultFontSize?: number;
 	terminalFontFamily?: string;
 	terminalCustomGlyphs?: boolean;
+	enableWebglRenderer?: boolean;
 	enableOsc52ClipboardSync?: boolean;
 	enableShellCwdTracking?: boolean;
 	enableHookNotifications?: boolean;

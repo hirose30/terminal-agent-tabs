@@ -294,6 +294,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 			defaultFontSize: loaded.defaultFontSize ?? DEFAULT_SETTINGS.defaultFontSize,
 			terminalFontFamily: sanitizeTerminalFontFamily(loaded.terminalFontFamily),
 			terminalCustomGlyphs: sanitizeTerminalCustomGlyphs(loaded.terminalCustomGlyphs),
+			enableWebglRenderer:
+				typeof loaded.enableWebglRenderer === 'boolean'
+					? loaded.enableWebglRenderer
+					: DEFAULT_SETTINGS.enableWebglRenderer,
 			enableOsc52ClipboardSync:
 				loaded.enableOsc52ClipboardSync ?? DEFAULT_SETTINGS.enableOsc52ClipboardSync,
 			enableShellCwdTracking:

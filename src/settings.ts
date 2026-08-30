@@ -263,6 +263,22 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
+			.setName('Use WebGL renderer')
+			.setDesc(
+				'GPU-accelerated terminal rendering. Turn off if you see garbled or stale ' +
+				'characters, especially with CJK text or across multiple tabs — a known ' +
+				'xterm.js bug (xtermjs/xterm.js#6014) where tabs sharing a glyph cache can ' +
+				"corrupt each other. Off uses xterm's DOM renderer instead."
+			)
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.enableWebglRenderer)
+				.onChange(async (value) => {
+					this.plugin.settings.enableWebglRenderer = value;
+					await this.plugin.saveSettings();
+					this.plugin.applyTerminalAppearanceToOpenSessions();
+				}));
+
+		new Setting(containerEl)
 			.setName('Sync terminal clipboard')
 			.setDesc('Forward terminal copy events to system clipboard.')
 			.addToggle((toggle) => toggle
