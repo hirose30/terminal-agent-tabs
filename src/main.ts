@@ -631,10 +631,11 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		}
 
 		if (this.settings.wrapSelectionInCodeBlock) {
-			text = '```\n' + text + '\n```';
+			text = '```\n' + text + '\n```\n';
 		}
 
 		this.sessionManager.writeToSession(session.sessionId, text);
+		this.focusActiveSession();
 	}
 }
 
