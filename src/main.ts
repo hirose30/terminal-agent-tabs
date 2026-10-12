@@ -23,6 +23,7 @@ import {
 import { hookActivityEvent, preToolUseActivityEvent } from './AgentActivity';
 import { migrateCliProfiles, type LegacySettingsShape } from './SettingsMigration';
 import { trimLogFileIfOversized } from './HookLogMaintenance';
+import { createPublicApi, type TerminalAgentTabsApi } from './PublicApi';
 
 /** Electron shell/beep API exposed via window.require('electron') in Obsidian desktop */
 interface ElectronShellModule {
@@ -52,6 +53,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	sessionManager: SessionManager;
 	notificationStore: NotificationStore;
 	outputMonitor: OutputMonitor;
+	/** Public, versioned entry point for external callers (see README "Public API"). */
+	api: TerminalAgentTabsApi;
 	private hookEventMonitor: HookEventMonitor;
 	private dockBadge: DockBadge;
 	private pendingLaunchConfig: Partial<TabLaunchConfig> | null = null;
@@ -60,6 +63,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		await this.loadSettings();
 
 		this.sessionManager = new SessionManager(this);
+		this.api = createPublicApi(() => this.sessionManager.getAllSessions());
 		ensureEmbeddedResources(this.sessionManager.getPluginDir());
 		// Phase 4: drop scrollback files from tabs closed long ago (recent ones survive for restore).
 		this.sessionManager.pruneScrollback(14 * 24 * 60 * 60 * 1000);

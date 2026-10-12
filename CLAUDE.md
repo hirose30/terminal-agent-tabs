@@ -26,6 +26,7 @@ src/
 ├── EmbeddedResources.ts # Extract bundled Python helpers to <plugin>/resources/
 ├── DockBadge.ts         # macOS dock badge
 ├── OscParser.ts         # OSC escape sequence parser
+├── PublicApi.ts         # Versioned public API (plugin.api) — stable session snapshot shape
 ├── TerminalTheme.ts     # Theme interface
 ├── BundledThemes.ts     # Built-in dark theme
 ├── GhosttyThemeLoader.ts # Ghostty theme loader
@@ -68,6 +69,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers) |
 | `HookEventMonitor.ts` | `classifyHookEvent()` — event classification logic |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
+| `PublicApi.ts` | `listSessions()` public shape, copy semantics, JSON round-trip, version |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
 

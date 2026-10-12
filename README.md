@@ -94,6 +94,71 @@ Monitor a JSONL file for agent hook events and display notifications.
 - Wrap selection in code block
 - Include note file path
 
+## Public API
+
+The plugin exposes a small, versioned API for reading session state from outside the plugin — for example from an agent running in a TAT tab, an external terminal, or another plugin. It lives on the plugin instance:
+
+```js
+app.plugins.plugins["terminal-agent-tabs"].api
+```
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `version` | `number` | API version. Currently `1`. |
+| `listSessions()` | `() => PublicSessionInfo[]` | Snapshot of every session. Returns fresh plain objects on each call (safe to `JSON.stringify`; mutating them has no effect on the plugin). |
+
+### Calling it from a terminal
+
+With Obsidian's command line interface enabled (Settings → Advanced → Command line interface; Obsidian 1.12.4+):
+
+```sh
+obsidian eval code='JSON.stringify(app.plugins.plugins["terminal-agent-tabs"].api.listSessions())'
+```
+
+If `obsidian` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian`.
+
+Example output (formatted):
+
+```json
+[
+  {
+    "sessionId": "97b0d7b8-2169-429b-8a75-b8a08bc14189",
+    "cliId": "claude",
+    "status": "running",
+    "agentActivity": "blocked",
+    "agentActivityChangedAt": "2026-10-12T08:01:12.345Z",
+    "cwd": "/Users/me/vault",
+    "title": "Refactor parser",
+    "createdAt": "2026-10-12T07:55:00.000Z",
+    "exitCode": null
+  }
+]
+```
+
+### `PublicSessionInfo` fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `sessionId` | `string` | Unique id of the session (stable for the life of the session). |
+| `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
+| `status` | `"running" \| "exited" \| "error"` | Process liveness. |
+| `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
+| `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
+| `cwd` | `string` | Directory the session was launched in. This is not updated when a shell `cd`s elsewhere. |
+| `title` | `string` | Tab title, without the activity marker. |
+| `createdAt` | `string` | ISO 8601 time the session was spawned. |
+| `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. |
+
+### Stability
+
+The API object and the `PublicSessionInfo` shape above are a compatibility promise:
+
+- Within a `version`, the documented members and fields will not be removed, renamed, or change type.
+- New fields or members may be added without changing `version`. Ignore fields you don't recognize.
+- Any breaking change increments `version`. Check it before relying on the shape.
+
+Everything else on the plugin instance (`sessionManager`, view state passed to `setViewState`, internal fields) is implementation detail and may change in any release without notice.
+
 ## Development
 
 ```bash
