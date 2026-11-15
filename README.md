@@ -107,6 +107,7 @@ app.plugins.plugins["terminal-agent-tabs"].api
 | `version` | `number` | API version. Currently `1`. |
 | `listSessions()` | `() => PublicSessionInfo[]` | Snapshot of every session. Returns fresh plain objects on each call (safe to `JSON.stringify`; mutating them has no effect on the plugin). |
 | `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
+| `sendInput(sessionId, text)` | `(string, string) => boolean` | Type into a session. See [Sending input](#sending-input). |
 
 ### Calling it from a terminal
 
@@ -169,6 +170,18 @@ obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession
 | `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. |
 
 The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds. If the CLI fails to spawn, the promise resolves with `status: "error"`.
+
+### Sending input
+
+`sendInput(sessionId, text)` writes `text` to the session's terminal exactly as if it were typed, and returns `true`. Use `\r` for Enter and `\x1b` for Esc:
+
+```sh
+obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.sendInput("<sessionId>", "npm test\r")'
+```
+
+It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, sending Enter or a lone Esc clears a `blocked` state. Some full-screen agent UIs treat a multi-character write that contains `\r` as a paste and don't submit it. If that happens, send the text and the `\r` in two separate calls.
+
+Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent doesn't type into its own tab.
 
 ### Identifying the current session
 

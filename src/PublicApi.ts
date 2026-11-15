@@ -1,5 +1,6 @@
 import type { ResumeStrategy, Session } from './types';
 import { isSafeCliSessionId, isSafeResumeKey } from './PersistedSessionState';
+import { isBlockedClearingInput } from './AgentActivity';
 
 /**
  * Public, stability-promised entry point for reading TAT session state from
@@ -73,6 +74,12 @@ export interface TerminalAgentTabsApi {
 	 * failure resolves with status 'error'.
 	 */
 	createSession(options?: CreateSessionOptions): Promise<PublicSessionInfo>;
+	/**
+	 * Write raw text to a session's terminal input, as if typed ('\r' is Enter).
+	 * Returns false (and writes nothing) when the session is unknown or no longer
+	 * accepts input.
+	 */
+	sendInput(sessionId: string, text: string): boolean;
 }
 
 /** What the plugin knows about a CLI profile, as far as createSession validation needs. */
@@ -198,6 +205,15 @@ export interface PublicApiDeps {
 	getCreateSessionContext(): CreateSessionContext;
 	/** Open a tab for a validated request; resolves once its session is registered. */
 	openSession(request: ResolvedCreateSession): Promise<Session>;
+	getSession(sessionId: string): Session | undefined;
+	writeToSession(sessionId: string, text: string): void;
+	/** Record that the user answered/cancelled (clears 'blocked'), as typing in the tab does. */
+	markUserInput(sessionId: string): void;
+}
+
+/** Whether a session can take input right now: running with a writable stdin. */
+export function canAcceptInput(session: Session): boolean {
+	return session.status === 'running' && !!session.process?.stdin?.writable;
 }
 
 export function toPublicSessionInfo(session: Session): PublicSessionInfo {
@@ -221,6 +237,17 @@ export function createPublicApi(deps: PublicApiDeps): TerminalAgentTabsApi {
 		createSession: async (options?: CreateSessionOptions): Promise<PublicSessionInfo> => {
 			const request = resolveCreateSessionOptions(options, deps.getCreateSessionContext());
 			return toPublicSessionInfo(await deps.openSession(request));
+		},
+		sendInput: (sessionId: string, text: string): boolean => {
+			if (typeof sessionId !== 'string' || typeof text !== 'string') {
+				throw new Error('sendInput: sessionId and text must be strings');
+			}
+			const session = deps.getSession(sessionId);
+			if (!session || !canAcceptInput(session)) return false;
+			// Mirror the tab's own keyboard path: Enter / lone Esc answers a blocked prompt.
+			if (isBlockedClearingInput(text)) deps.markUserInput(sessionId);
+			deps.writeToSession(sessionId, text);
+			return true;
 		}
 	});
 }

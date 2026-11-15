@@ -80,7 +80,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		this.api = createPublicApi({
 			getSessions: () => this.sessionManager.getAllSessions(),
 			getCreateSessionContext: () => this.getCreateSessionContext(),
-			openSession: (request) => this.openApiSession(request)
+			openSession: (request) => this.openApiSession(request),
+			getSession: (sessionId) => this.sessionManager.getSession(sessionId),
+			writeToSession: (sessionId, text) => this.sessionManager.writeToSession(sessionId, text),
+			markUserInput: (sessionId) => this.sessionManager.updateSessionActivity(sessionId, 'user-input')
 		});
 		ensureEmbeddedResources(this.sessionManager.getPluginDir());
 		// Phase 4: drop scrollback files from tabs closed long ago (recent ones survive for restore).

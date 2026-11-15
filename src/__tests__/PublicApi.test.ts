@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	canAcceptInput,
 	createPublicApi,
 	resolveCreateSessionOptions,
 	toPublicSessionInfo,
@@ -58,6 +59,9 @@ function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<Public
 		getSessions,
 		getCreateSessionContext: () => makeContext(),
 		openSession: () => Promise.reject(new Error('openSession not stubbed')),
+		getSession: () => undefined,
+		writeToSession: () => undefined,
+		markUserInput: () => undefined,
 		...overrides
 	});
 }
@@ -296,5 +300,64 @@ describe('createPublicApi().createSession', () => {
 	it('propagates open failures as rejections', async () => {
 		const api = apiOver(() => [], { openSession: () => Promise.reject(new Error('timed out')) });
 		await expect(api.createSession()).rejects.toThrow('timed out');
+	});
+});
+
+/** A stand-in process whose stdin writability can be controlled. */
+function fakeProcess(writable: boolean): Session['process'] {
+	return { stdin: { writable } } as unknown as Session['process'];
+}
+
+describe('canAcceptInput', () => {
+	it('requires a running session with a writable stdin', () => {
+		expect(canAcceptInput(makeSession({ process: fakeProcess(true) }))).toBe(true);
+		expect(canAcceptInput(makeSession({ process: fakeProcess(false) }))).toBe(false);
+		expect(canAcceptInput(makeSession({ process: null }))).toBe(false);
+		expect(canAcceptInput(makeSession({ process: fakeProcess(true), status: 'exited' }))).toBe(false);
+		expect(canAcceptInput(makeSession({ process: fakeProcess(true), status: 'error' }))).toBe(false);
+	});
+});
+
+describe('createPublicApi().sendInput', () => {
+	function setup(session: Session | undefined) {
+		const writes: Array<[string, string]> = [];
+		const marked: string[] = [];
+		const api = apiOver(() => [], {
+			getSession: (id) => (session && session.sessionId === id ? session : undefined),
+			writeToSession: (id, text) => { writes.push([id, text]); },
+			markUserInput: (id) => { marked.push(id); }
+		});
+		return { api, writes, marked };
+	}
+
+	it('writes raw text to a running session and returns true', () => {
+		const { api, writes, marked } = setup(makeSession({ process: fakeProcess(true) }));
+		expect(api.sendInput('sess-1', 'echo hi')).toBe(true);
+		expect(writes).toEqual([['sess-1', 'echo hi']]);
+		expect(marked).toEqual([]);
+	});
+
+	it('marks user input for Enter or a lone Esc, like typing in the tab', () => {
+		const { api, marked } = setup(makeSession({ process: fakeProcess(true) }));
+		api.sendInput('sess-1', 'yes\r');
+		api.sendInput('sess-1', '\x1b');
+		api.sendInput('sess-1', '\x1b[A');
+		expect(marked).toEqual(['sess-1', 'sess-1']);
+	});
+
+	it('returns false and writes nothing for unknown or finished sessions', () => {
+		const exited = setup(makeSession({ process: fakeProcess(true), status: 'exited' }));
+		expect(exited.api.sendInput('sess-1', 'x\r')).toBe(false);
+		expect(exited.writes).toEqual([]);
+		expect(exited.marked).toEqual([]);
+		const missing = setup(undefined);
+		expect(missing.api.sendInput('nope', 'x')).toBe(false);
+		expect(missing.writes).toEqual([]);
+	});
+
+	it('throws on non-string arguments', () => {
+		const { api } = setup(makeSession({ process: fakeProcess(true) }));
+		expect(() => api.sendInput(1 as unknown as string, 'x')).toThrow(/must be strings/);
+		expect(() => api.sendInput('sess-1', undefined as unknown as string)).toThrow(/must be strings/);
 	});
 });
