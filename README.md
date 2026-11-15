@@ -96,7 +96,7 @@ Monitor a JSONL file for agent hook events and display notifications.
 
 ## Public API
 
-The plugin exposes a small, versioned API for reading session state from outside the plugin — for example from an agent running in a TAT tab, an external terminal, or another plugin. It lives on the plugin instance:
+The plugin exposes a small, versioned API for reading and driving sessions from outside the plugin — for example from an agent running in a TAT tab, an external terminal, or another plugin. It lives on the plugin instance:
 
 ```js
 app.plugins.plugins["terminal-agent-tabs"].api
@@ -106,6 +106,7 @@ app.plugins.plugins["terminal-agent-tabs"].api
 |--------|------|-------------|
 | `version` | `number` | API version. Currently `1`. |
 | `listSessions()` | `() => PublicSessionInfo[]` | Snapshot of every session. Returns fresh plain objects on each call (safe to `JSON.stringify`; mutating them has no effect on the plugin). |
+| `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
 
 ### Calling it from a terminal
 
@@ -150,6 +151,24 @@ Example output (formatted):
 | `title` | `string` | Tab title, without the activity marker. |
 | `createdAt` | `string` | ISO 8601 time the session was spawned. |
 | `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. |
+
+### Opening a session
+
+`createSession()` opens a new tab and focuses it, the same way the "New session tab" command does. It resolves with the new session's `PublicSessionInfo` once the session has been registered. `obsidian eval` waits for the promise:
+
+```sh
+obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession({cliId:"codex", cwd:"/Users/me/repo"}).then(JSON.stringify)'
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `cliId` | `string` | The default CLI in settings | CLI profile id, e.g. `claude`, `codex`, or `__default_shell__`. |
+| `cwd` | `string` | Vault root | Absolute path of an existing directory. |
+| `additionalArgs` | `string[]` | `[]` | Extra arguments appended to the CLI command line. |
+| `startMode` | `"new" \| "resume"` | `"new"` | `"new"` always starts a fresh conversation. Codex too: it does not resume just because a `cwd` is given. `"resume"` continues an earlier conversation. |
+| `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. |
+
+The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds. If the CLI fails to spawn, the promise resolves with `status: "error"`.
 
 ### Identifying the current session
 

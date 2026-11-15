@@ -278,6 +278,11 @@ export class SessionManager {
 		};
 	}
 
+	/** Vault root on disk ('' when the vault is not file-system backed). */
+	getVaultPath(): string {
+		return this.vaultPath;
+	}
+
 	getDefaultLaunchConfig(): TabLaunchConfig {
 		return this.resolveLaunchConfig();
 	}

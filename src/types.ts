@@ -51,6 +51,27 @@ export interface TabLaunchConfig {
 	additionalArgs: string[];
 }
 
+/**
+ * Fixed launch parameters for a tab opened through the public API. Unlike a
+ * restored tab, nothing is inferred: the session id, cwd and start mode are
+ * exactly what the caller asked for (so e.g. Codex never resumes implicitly).
+ */
+export interface ExplicitTabLaunch {
+	sessionId: string;
+	cwd: string;
+	startMode: StartMode;
+	/** Claude conversation id to resume (startMode 'continue', assign-id strategy). */
+	resumeKey?: string;
+	/** Codex session id to resume (startMode 'continue'); absent = latest in cwd. */
+	codexSessionId?: string;
+}
+
+/** Tab-open request handed from the plugin to the next session view (consumed in onOpen). */
+export interface PendingTabLaunch {
+	config: Partial<TabLaunchConfig>;
+	explicit?: ExplicitTabLaunch;
+}
+
 export interface Session {
 	sessionId: string;
 	process: ChildProcess | null;

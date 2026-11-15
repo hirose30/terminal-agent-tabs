@@ -5,7 +5,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import type ClaudeCodeTabsPlugin from './main';
-import type { StartMode, TabLaunchConfig } from './types';
+import type { ExplicitTabLaunch, StartMode, TabLaunchConfig } from './types';
 import { OscParser, parseTitleActivity } from './OscParser';
 import { isBlockedClearingInput } from './AgentActivity';
 import { buildTerminalTheme, increaseFontSize, decreaseFontSize } from './TerminalTheme';
@@ -68,6 +68,8 @@ export class ClaudeSessionView extends ItemView {
 	private codexSessionId: string | null = null;
 	// Launch config captured from a pending new-tab open (consumed synchronously in onOpen).
 	private pendingLaunchConfigCaptured: Partial<TabLaunchConfig> | null = null;
+	// Public-API launch parameters (fixed id/cwd/start mode); null for every other tab.
+	private explicitLaunch: ExplicitTabLaunch | null = null;
 	private osc52Disposer: { dispose: () => void } | null = null;
 	private unsubscribeSessions: (() => void) | null = null;
 	private activityDotEl: HTMLElement | null = null;
@@ -239,7 +241,14 @@ export class ClaudeSessionView extends ItemView {
 		// slot the next tab-open would clobber), but defer the actual session start to
 		// onLayoutReady. On restore Obsidian calls onOpen BEFORE setState, so the restored
 		// cwd/cliId are only available after the workspace layout has been restored.
-		this.pendingLaunchConfigCaptured = this.plugin.consumePendingLaunchConfig();
+		const pending = this.plugin.consumePendingLaunch();
+		if (pending?.explicit) {
+			// Adopt the API-assigned id before anything (terminal handlers, subscriptions)
+			// captures this.sessionId; the caller is waiting for exactly this id.
+			this.sessionId = pending.explicit.sessionId;
+			this.explicitLaunch = pending.explicit;
+		}
+		this.pendingLaunchConfigCaptured = pending?.config ?? null;
 		this.tabLaunchConfig = this.resolveTabLaunchConfig();
 
 		const container = this.containerEl.children[1] as HTMLElement;
@@ -431,6 +440,22 @@ export class ClaudeSessionView extends ItemView {
 		this.tabLaunchConfig = this.resolveTabLaunchConfig();
 		this.launchCwd = this.restoredCwd;
 		this.updateDefaultHeaderFromConfig();
+
+		// Public API: launch exactly as requested. Skips the restore heuristics below, which
+		// would e.g. resume Codex just because a cwd is set.
+		if (this.explicitLaunch) {
+			const launch = this.explicitLaunch;
+			this.launchCwd = launch.cwd;
+			if (launch.startMode === 'continue') {
+				this.resumeKey = launch.resumeKey ?? null;
+				this.codexSessionId = launch.codexSessionId ?? null;
+			}
+			this.startSession(launch.startMode, { cwd: launch.cwd });
+			if (this.terminal) {
+				this.terminal.focus();
+			}
+			return;
+		}
 
 		// Tier1 (Phase 2): a restored tab resumes its prior conversation when possible.
 		const isRestore = this.restoredCwd != null || this.resumeKey != null;

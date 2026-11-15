@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { createPublicApi, toPublicSessionInfo, PUBLIC_API_VERSION, SESSION_ID_ENV_VAR } from '../PublicApi';
+import {
+	createPublicApi,
+	resolveCreateSessionOptions,
+	toPublicSessionInfo,
+	PUBLIC_API_VERSION,
+	SESSION_ID_ENV_VAR,
+	type CreateSessionContext,
+	type PublicApiDeps
+} from '../PublicApi';
 import type { Session } from '../types';
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -26,6 +34,32 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		debugLogPath: '/tmp/debug.log',
 		...overrides
 	};
+}
+
+function makeContext(overrides: Partial<CreateSessionContext> = {}): CreateSessionContext {
+	return {
+		defaultCliId: 'claude',
+		defaultCwd: '/vault',
+		profiles: [
+			{ id: 'claude', resumeStrategy: 'assign-id', supportsResume: true },
+			{ id: 'codex', resumeStrategy: 'continue-latest', supportsResume: true },
+			{ id: 'legacy', resumeStrategy: 'none', supportsResume: true },
+			{ id: '__default_shell__', resumeStrategy: 'none', supportsResume: false }
+		],
+		isAbsolutePath: (p) => p.startsWith('/'),
+		directoryExists: (p) => ['/vault', '/work/repo'].includes(p),
+		claudeTranscriptExists: (_cwd, id) => id === 'known-conversation',
+		...overrides
+	};
+}
+
+function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<PublicApiDeps> = {}) {
+	return createPublicApi({
+		getSessions,
+		getCreateSessionContext: () => makeContext(),
+		openSession: () => Promise.reject(new Error('openSession not stubbed')),
+		...overrides
+	});
 }
 
 describe('toPublicSessionInfo', () => {
@@ -82,11 +116,11 @@ describe('toPublicSessionInfo', () => {
 describe('createPublicApi', () => {
 	it('reports version 1', () => {
 		expect(PUBLIC_API_VERSION).toBe(1);
-		expect(createPublicApi(() => []).version).toBe(1);
+		expect(apiOver(() => []).version).toBe(1);
 	});
 
 	it('returns an empty array when there are no sessions', () => {
-		expect(createPublicApi(() => []).listSessions()).toEqual([]);
+		expect(apiOver(() => []).listSessions()).toEqual([]);
 	});
 
 	it('lists every session in source order', () => {
@@ -94,14 +128,14 @@ describe('createPublicApi', () => {
 			makeSession({ sessionId: 'a', cliId: 'claude' }),
 			makeSession({ sessionId: 'b', cliId: '__default_shell__', agentActivity: 'unknown' })
 		];
-		const list = createPublicApi(() => sessions).listSessions();
+		const list = apiOver(() => sessions).listSessions();
 		expect(list.map((s) => s.sessionId)).toEqual(['a', 'b']);
 		expect(list[1].cliId).toBe('__default_shell__');
 	});
 
 	it('reads live state on every call', () => {
 		const sessions = [makeSession({ agentActivity: 'working' })];
-		const api = createPublicApi(() => sessions);
+		const api = apiOver(() => sessions);
 		expect(api.listSessions()[0].agentActivity).toBe('working');
 		sessions[0].agentActivity = 'blocked';
 		sessions.push(makeSession({ sessionId: 'sess-2' }));
@@ -112,7 +146,7 @@ describe('createPublicApi', () => {
 
 	it('returns copies that callers cannot use to mutate session state', () => {
 		const session = makeSession();
-		const api = createPublicApi(() => [session]);
+		const api = apiOver(() => [session]);
 		const first = api.listSessions();
 		first[0].title = 'Tampered';
 		first.push(toPublicSessionInfo(makeSession({ sessionId: 'injected' })));
@@ -124,11 +158,11 @@ describe('createPublicApi', () => {
 
 	it('accepts any iterable source (e.g. Map values)', () => {
 		const map = new Map([['sess-1', makeSession()]]);
-		expect(createPublicApi(() => map.values()).listSessions()).toHaveLength(1);
+		expect(apiOver(() => map.values()).listSessions()).toHaveLength(1);
 	});
 
 	it('is frozen so callers cannot replace its members', () => {
-		const api = createPublicApi(() => []);
+		const api = apiOver(() => []);
 		expect(Object.isFrozen(api)).toBe(true);
 	});
 });
@@ -136,5 +170,131 @@ describe('createPublicApi', () => {
 describe('SESSION_ID_ENV_VAR', () => {
 	it('is the documented variable name (public contract)', () => {
 		expect(SESSION_ID_ENV_VAR).toBe('TAT_SESSION_ID');
+	});
+});
+
+describe('resolveCreateSessionOptions', () => {
+	const ctx = makeContext();
+
+	it('defaults to a new session of the default CLI in the vault', () => {
+		expect(resolveCreateSessionOptions(undefined, ctx)).toEqual({
+			cliId: 'claude',
+			cwd: '/vault',
+			additionalArgs: [],
+			startMode: 'new'
+		});
+	});
+
+	it('passes through cliId, cwd and additionalArgs (trimmed strings, copied args)', () => {
+		const args = ['--model', 'x'];
+		const resolved = resolveCreateSessionOptions({ cliId: ' codex ', cwd: '/work/repo ', additionalArgs: args }, ctx);
+		expect(resolved).toEqual({ cliId: 'codex', cwd: '/work/repo', additionalArgs: ['--model', 'x'], startMode: 'new' });
+		expect(resolved.additionalArgs).not.toBe(args);
+	});
+
+	it('starts Codex fresh by default even with a cwd (no implicit resume)', () => {
+		const resolved = resolveCreateSessionOptions({ cliId: 'codex', cwd: '/work/repo' }, ctx);
+		expect(resolved.startMode).toBe('new');
+		expect(resolved.codexSessionId).toBeUndefined();
+	});
+
+	it('rejects non-object options', () => {
+		expect(() => resolveCreateSessionOptions('claude', ctx)).toThrow(/options must be an object/);
+		expect(() => resolveCreateSessionOptions(['claude'], ctx)).toThrow(/options must be an object/);
+	});
+
+	it('rejects an unknown cliId instead of falling back to another profile', () => {
+		expect(() => resolveCreateSessionOptions({ cliId: 'gemini' }, ctx)).toThrow(/unknown cliId "gemini".*claude, codex/);
+	});
+
+	it('rejects relative or missing directories instead of falling back to the vault', () => {
+		expect(() => resolveCreateSessionOptions({ cwd: 'repo' }, ctx)).toThrow(/absolute path/);
+		expect(() => resolveCreateSessionOptions({ cwd: '/does/not/exist' }, ctx)).toThrow(/not an existing directory/);
+	});
+
+	it('rejects malformed field types', () => {
+		expect(() => resolveCreateSessionOptions({ cliId: 3 }, ctx)).toThrow(/"cliId" must be a non-empty string/);
+		expect(() => resolveCreateSessionOptions({ cwd: '  ' }, ctx)).toThrow(/"cwd" must be a non-empty string/);
+		expect(() => resolveCreateSessionOptions({ additionalArgs: '--x' }, ctx)).toThrow(/additionalArgs/);
+		expect(() => resolveCreateSessionOptions({ additionalArgs: ['--x', 1] }, ctx)).toThrow(/additionalArgs/);
+		expect(() => resolveCreateSessionOptions({ startMode: 'continue' }, ctx)).toThrow(/startMode/);
+	});
+
+	it('rejects resumeId without startMode "resume"', () => {
+		expect(() => resolveCreateSessionOptions({ resumeId: 'known-conversation' }, ctx)).toThrow(/only valid with startMode "resume"/);
+	});
+
+	describe('resume', () => {
+		it('Claude: requires a resumeId', () => {
+			expect(() => resolveCreateSessionOptions({ startMode: 'resume' }, ctx)).toThrow(/requires resumeId/);
+		});
+
+		it('Claude: rejects unsafe ids and unknown conversations', () => {
+			expect(() => resolveCreateSessionOptions({ startMode: 'resume', resumeId: '../etc' }, ctx)).toThrow(/resumeId contains unsupported characters/);
+			expect(() => resolveCreateSessionOptions({ startMode: 'resume', resumeId: 'nope' }, ctx)).toThrow(/no conversation nope/);
+		});
+
+		it('Claude: resumes a known conversation by id', () => {
+			expect(resolveCreateSessionOptions({ startMode: 'resume', resumeId: 'known-conversation' }, ctx)).toEqual({
+				cliId: 'claude',
+				cwd: '/vault',
+				additionalArgs: [],
+				startMode: 'resume',
+				resumeKey: 'known-conversation'
+			});
+		});
+
+		it('Codex: resumes the latest in cwd without an id, or a given session id', () => {
+			const latest = resolveCreateSessionOptions({ cliId: 'codex', startMode: 'resume' }, ctx);
+			expect(latest.startMode).toBe('resume');
+			expect(latest.codexSessionId).toBeUndefined();
+			const byId = resolveCreateSessionOptions({ cliId: 'codex', startMode: 'resume', resumeId: 'rollout-1.2' }, ctx);
+			expect(byId.codexSessionId).toBe('rollout-1.2');
+			expect(() => resolveCreateSessionOptions({ cliId: 'codex', startMode: 'resume', resumeId: 'a b' }, ctx)).toThrow(/resumeId contains unsupported characters/);
+		});
+
+		it('legacy resume profiles: allowed without an id, rejected with one', () => {
+			expect(resolveCreateSessionOptions({ cliId: 'legacy', startMode: 'resume' }, ctx).startMode).toBe('resume');
+			expect(() => resolveCreateSessionOptions({ cliId: 'legacy', startMode: 'resume', resumeId: 'x' }, ctx)).toThrow(/omit resumeId/);
+		});
+
+		it('profiles without resume support: rejected', () => {
+			expect(() => resolveCreateSessionOptions({ cliId: '__default_shell__', startMode: 'resume' }, ctx)).toThrow(/does not support resume/);
+		});
+	});
+});
+
+describe('createPublicApi().createSession', () => {
+	it('validates, opens the session and resolves with its public snapshot', async () => {
+		const requests: unknown[] = [];
+		const api = apiOver(() => [], {
+			openSession: (request) => {
+				requests.push(request);
+				return Promise.resolve(makeSession({ sessionId: 'new-id', cliId: request.cliId, launchCwd: request.cwd }));
+			}
+		});
+		const info = await api.createSession({ cliId: 'codex', cwd: '/work/repo' });
+		expect(requests).toEqual([{ cliId: 'codex', cwd: '/work/repo', additionalArgs: [], startMode: 'new' }]);
+		expect(info.sessionId).toBe('new-id');
+		expect(info.cwd).toBe('/work/repo');
+		expect(Object.keys(info)).not.toContain('process');
+	});
+
+	it('rejects (does not throw synchronously) on invalid options, without opening a tab', async () => {
+		let opened = false;
+		const api = apiOver(() => [], {
+			openSession: () => {
+				opened = true;
+				return Promise.resolve(makeSession());
+			}
+		});
+		const pending = api.createSession({ cliId: 'gemini' });
+		await expect(pending).rejects.toThrow(/unknown cliId/);
+		expect(opened).toBe(false);
+	});
+
+	it('propagates open failures as rejections', async () => {
+		const api = apiOver(() => [], { openSession: () => Promise.reject(new Error('timed out')) });
+		await expect(api.createSession()).rejects.toThrow('timed out');
 	});
 });
