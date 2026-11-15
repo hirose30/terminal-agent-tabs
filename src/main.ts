@@ -610,21 +610,29 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		return new Promise<Session>((resolve, reject) => {
 			const startedAt = Date.now();
-			const poll = window.setInterval(() => {
-				// Polled rather than onChange: a spawn failure registers an 'error'
-				// session without emitting a change event.
+			let settled = false;
+			const settle = (finish: () => void): void => {
+				if (settled) return;
+				settled = true;
+				window.clearInterval(poll);
+				unsubscribe();
+				finish();
+			};
+			const check = (): void => {
 				const session = this.sessionManager.getSession(sessionId);
 				if (session) {
-					window.clearInterval(poll);
-					resolve(session);
+					settle(() => resolve(session));
 				} else if (Date.now() - startedAt > API_SESSION_START_TIMEOUT_MS) {
-					window.clearInterval(poll);
-					reject(new Error(`createSession: session ${sessionId} did not start within ${API_SESSION_START_TIMEOUT_MS} ms`));
+					settle(() => reject(new Error(`createSession: session ${sessionId} did not start within ${API_SESSION_START_TIMEOUT_MS} ms`)));
 				}
-			}, 50);
+			};
+			// onChange fires synchronously when a spawned session is registered, so a process
+			// that exits (and is dropped) right away is still caught. The poll covers spawn
+			// failures, which register an 'error' session without emitting a change.
+			const unsubscribe = this.sessionManager.onChange(check);
+			const poll = window.setInterval(check, 50);
 			run.catch((error: unknown) => {
-				window.clearInterval(poll);
-				reject(error instanceof Error ? error : new Error(String(error)));
+				settle(() => reject(error instanceof Error ? error : new Error(String(error))));
 			});
 		});
 	}

@@ -447,7 +447,9 @@ export class ClaudeSessionView extends ItemView {
 			const launch = this.explicitLaunch;
 			this.launchCwd = launch.cwd;
 			if (launch.startMode === 'continue') {
-				this.resumeKey = launch.resumeKey ?? null;
+				// Non-Claude strategies don't resume by this key, but it still names the
+				// tab's scrollback file and persisted state, as on the 'new' path.
+				this.resumeKey = launch.resumeKey ?? crypto.randomUUID();
 				this.codexSessionId = launch.codexSessionId ?? null;
 			}
 			this.startSession(launch.startMode, { cwd: launch.cwd });

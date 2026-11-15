@@ -30,7 +30,10 @@ export interface PublicSessionInfo {
 	sessionId: string;
 	/** CLI profile id, or '__default_shell__' for a plain shell tab. */
 	cliId: string;
-	/** Process liveness. */
+	/**
+	 * Process liveness. A session is removed from the list once its process exits,
+	 * so 'exited' is only seen on a snapshot taken at the moment of exit.
+	 */
 	status: 'running' | 'exited' | 'error';
 	/** What the agent is doing; 'unknown' when no signal is available (plain shells). */
 	agentActivity: 'working' | 'blocked' | 'idle' | 'unknown';
@@ -42,7 +45,7 @@ export interface PublicSessionInfo {
 	title: string;
 	/** ISO 8601 time the session was spawned. */
 	createdAt: string;
-	/** Process exit code once exited, otherwise null. */
+	/** Process exit code once exited, otherwise null (see `status`). */
 	exitCode: number | null;
 }
 
