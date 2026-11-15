@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createPublicApi, toPublicSessionInfo, PUBLIC_API_VERSION } from '../PublicApi';
+import { createPublicApi, toPublicSessionInfo, PUBLIC_API_VERSION, SESSION_ID_ENV_VAR } from '../PublicApi';
 import type { Session } from '../types';
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -130,5 +130,11 @@ describe('createPublicApi', () => {
 	it('is frozen so callers cannot replace its members', () => {
 		const api = createPublicApi(() => []);
 		expect(Object.isFrozen(api)).toBe(true);
+	});
+});
+
+describe('SESSION_ID_ENV_VAR', () => {
+	it('is the documented variable name (public contract)', () => {
+		expect(SESSION_ID_ENV_VAR).toBe('TAT_SESSION_ID');
 	});
 });

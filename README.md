@@ -117,6 +117,8 @@ obsidian eval code='JSON.stringify(app.plugins.plugins["terminal-agent-tabs"].ap
 
 If `obsidian` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian`.
 
+Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI binary can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions. For the same reason, launch Obsidian itself from the Dock or Finder, not from a TAT tab or an agent's shell. A launched app inherits the launching shell's environment, and every tab then inherits it too.
+
 Example output (formatted):
 
 ```json
@@ -139,7 +141,7 @@ Example output (formatted):
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `sessionId` | `string` | Unique id of the session (stable for the life of the session). |
+| `sessionId` | `string` | Unique id of the tab's session. It stays the same across in-place restarts of the tab, but a new id is assigned when Obsidian restarts. Also available inside the session as `$TAT_SESSION_ID`. |
 | `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
 | `status` | `"running" \| "exited" \| "error"` | Process liveness. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
@@ -148,6 +150,16 @@ Example output (formatted):
 | `title` | `string` | Tab title, without the activity marker. |
 | `createdAt` | `string` | ISO 8601 time the session was spawned. |
 | `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. |
+
+### Identifying the current session
+
+Every session is started with the environment variable `TAT_SESSION_ID` set to its `sessionId`. A process running inside a tab (an agent, a script, a shell) can use it to find its own entry in `listSessions()`, for example to exclude its own tab before acting on others:
+
+```sh
+echo "$TAT_SESSION_ID"
+```
+
+The variable is always set by TAT itself, so a value inherited from an outer tab is overwritten.
 
 ### Stability
 

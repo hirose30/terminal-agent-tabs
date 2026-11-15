@@ -20,6 +20,7 @@ import type {
 } from './types';
 import { isSafeResumeKey } from './PersistedSessionState';
 import { buildHookSettingsPayload } from './HookLogMaintenance';
+import { SESSION_ID_ENV_VAR } from './PublicApi';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
 export const SPECIAL_CLI_ID_DEFAULT_SHELL = '__default_shell__';
@@ -198,13 +199,16 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string): NodeJS.ProcessEnv {
 		const envPath = process.env.PATH || '';
 		const env: NodeJS.ProcessEnv = {
 			...process.env,
 			PATH: this.buildPathEnv(envPath),
 			TERM: 'xterm-256color',
-			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR
+			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR,
+			// Public API: lets a process inside the tab identify its own session. Always
+			// overwritten so a value inherited from an outer TAT tab can never leak through.
+			[SESSION_ID_ENV_VAR]: sessionId
 		};
 		// Phase 3: point zsh at the integration ZDOTDIR so it reports cwd via OSC 7.
 		// Only for zsh (other shells ignore ZDOTDIR); the integration sources the user's
@@ -584,7 +588,7 @@ export class SessionManager {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv()
+				env: this.getSpawnEnv(sessionId)
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {

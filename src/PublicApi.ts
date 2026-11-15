@@ -13,6 +13,13 @@ import type { Session } from './types';
 export const PUBLIC_API_VERSION = 1;
 
 /**
+ * Environment variable set in every spawned session to that session's
+ * `sessionId`, so a process running inside a tab can find itself in
+ * `listSessions()`. Part of the public contract.
+ */
+export const SESSION_ID_ENV_VAR = 'TAT_SESSION_ID';
+
+/**
  * JSON-serializable snapshot of one session. Declared with explicit primitive
  * types (not derived from Session) so internal refactors can't silently change
  * the public shape.
