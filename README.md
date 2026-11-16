@@ -119,7 +119,9 @@ obsidian eval code='JSON.stringify(app.plugins.plugins["terminal-agent-tabs"].ap
 
 If `obsidian` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian`.
 
-Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI binary can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions. For the same reason, launch Obsidian itself from the Dock or Finder, not from a TAT tab or an agent's shell. A launched app inherits the launching shell's environment, and every tab then inherits it too.
+Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI binary can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions.
+
+Prefer launching Obsidian from the Dock or Finder. An app launched from a terminal (for example with `open -a Obsidian`) inherits that shell's environment. Before starting a tab, TAT removes the variables that identify the launching session or terminal: agent session markers such as `CLAUDE_CODE_SESSION_ID`, plus `HERDR_*`, `TMUX`, and `TERM_PROGRAM`. Every other variable still reaches every tab, for example a modified `PATH` or `CLAUDE_CONFIG_DIR`.
 
 Example output (formatted):
 
@@ -199,6 +201,10 @@ echo "$TAT_SESSION_ID"
 ```
 
 The variable is always set by TAT itself, so a value inherited from an outer tab is overwritten.
+
+### Security
+
+Any code that runs inside Obsidian can use the API: other plugins, and any program running as your user that calls `obsidian eval`. Such code could already reach the plugin's internals. The API makes it easy, though: it can open a terminal and type commands into it, and those commands run with your account's permissions. Only install plugins you trust, and only turn on Obsidian's command line interface if you use it. TAT doesn't open any network port for the API.
 
 ### Stability
 
