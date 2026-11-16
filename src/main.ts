@@ -1,4 +1,5 @@
 import { Plugin, WorkspaceLeaf, Notice, FuzzySuggestModal, App, Editor, FileSystemAdapter } from 'obsidian';
+import * as fs from 'fs';
 import * as path from 'path';
 import { ClaudeSessionView, VIEW_TYPE_CLAUDE_SESSION } from './ClaudeSessionView';
 import {
@@ -17,12 +18,23 @@ import {
 	DEFAULT_SETTINGS,
 	DEFAULT_TERMINAL_FONT_FAMILY,
 	type CliProfile,
+	type PendingTabLaunch,
+	type Session,
 	type SessionListDensity,
 	type TabLaunchConfig,
 } from './types';
 import { hookActivityEvent, preToolUseActivityEvent } from './AgentActivity';
 import { migrateCliProfiles, type LegacySettingsShape } from './SettingsMigration';
 import { trimLogFileIfOversized } from './HookLogMaintenance';
+import {
+	createPublicApi,
+	type CreateSessionContext,
+	type ResolvedCreateSession,
+	type TerminalAgentTabsApi
+} from './PublicApi';
+
+/** How long api.createSession() waits for the new tab's session to register. */
+const API_SESSION_START_TIMEOUT_MS = 10000;
 
 /** Electron shell/beep API exposed via window.require('electron') in Obsidian desktop */
 interface ElectronShellModule {
@@ -52,14 +64,27 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	sessionManager: SessionManager;
 	notificationStore: NotificationStore;
 	outputMonitor: OutputMonitor;
+	/** Public, versioned entry point for external callers (see README "Public API"). */
+	api: TerminalAgentTabsApi;
 	private hookEventMonitor: HookEventMonitor;
 	private dockBadge: DockBadge;
-	private pendingLaunchConfig: Partial<TabLaunchConfig> | null = null;
+	private pendingLaunch: PendingTabLaunch | null = null;
+	// Serializes API-driven tab opens: the pending-launch slot is consumed by the next
+	// view's onOpen, so back-to-back opens must not overwrite each other's slot.
+	private tabOpenQueue: Promise<void> = Promise.resolve();
 
 	async onload() {
 		await this.loadSettings();
 
 		this.sessionManager = new SessionManager(this);
+		this.api = createPublicApi({
+			getSessions: () => this.sessionManager.getAllSessions(),
+			getCreateSessionContext: () => this.getCreateSessionContext(),
+			openSession: (request) => this.openApiSession(request),
+			getSession: (sessionId) => this.sessionManager.getSession(sessionId),
+			writeToSession: (sessionId, text) => this.sessionManager.writeToSession(sessionId, text),
+			markUserInput: (sessionId) => this.sessionManager.updateSessionActivity(sessionId, 'user-input')
+		});
 		ensureEmbeddedResources(this.sessionManager.getPluginDir());
 		// Phase 4: drop scrollback files from tabs closed long ago (recent ones survive for restore).
 		this.sessionManager.pruneScrollback(14 * 24 * 60 * 60 * 1000);
@@ -494,7 +519,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 	private async splitSession(direction: 'horizontal' | 'vertical'): Promise<void> {
 		const launchConfig: Partial<TabLaunchConfig> = { cliId: this.settings.defaultCliId };
-		this.pendingLaunchConfig = launchConfig;
+		this.pendingLaunch = { config: launchConfig };
 		const leaf = this.app.workspace.getLeaf('split', direction);
 		await leaf.setViewState({
 			type: VIEW_TYPE_CLAUDE_SESSION,
@@ -505,7 +530,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	}
 
 	async openNewSession(initialLaunchConfig?: Partial<TabLaunchConfig>) {
-		this.pendingLaunchConfig = initialLaunchConfig ?? null;
+		this.pendingLaunch = initialLaunchConfig ? { config: initialLaunchConfig } : null;
 		const leaf = this.app.workspace.getLeaf('tab');
 		await leaf.setViewState({
 			type: VIEW_TYPE_CLAUDE_SESSION,
@@ -515,10 +540,101 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		void this.app.workspace.revealLeaf(leaf);
 	}
 
-	consumePendingLaunchConfig(): Partial<TabLaunchConfig> | null {
-		const pending = this.pendingLaunchConfig;
-		this.pendingLaunchConfig = null;
+	consumePendingLaunch(): PendingTabLaunch | null {
+		const pending = this.pendingLaunch;
+		this.pendingLaunch = null;
 		return pending;
+	}
+
+	private getCreateSessionContext(): CreateSessionContext {
+		const manager = this.sessionManager;
+		return {
+			defaultCliId: manager.getDefaultLaunchConfig().cliId,
+			defaultCwd: manager.getVaultPath(),
+			profiles: manager.getCliProfiles().map((profile) => {
+				const config: TabLaunchConfig = { cliId: profile.id, additionalArgs: [] };
+				return {
+					id: profile.id,
+					resumeStrategy: manager.getResumeStrategy(config),
+					supportsResume: manager.isResumeSupportedForConfig(config)
+				};
+			}),
+			isAbsolutePath: (p) => path.isAbsolute(p),
+			directoryExists: (p) => {
+				try {
+					return fs.statSync(p).isDirectory();
+				} catch {
+					return false;
+				}
+			},
+			claudeTranscriptExists: (cwd, id) => manager.claudeTranscriptExists(cwd, id)
+		};
+	}
+
+	/**
+	 * Open a focused session tab with exactly the validated request's parameters and
+	 * resolve once its session is registered. The session id is assigned here (and handed
+	 * to the view through the pending slot) so we know what to wait for.
+	 */
+	private openApiSession(request: ResolvedCreateSession): Promise<Session> {
+		const sessionId = crypto.randomUUID();
+		const config: TabLaunchConfig = { cliId: request.cliId, additionalArgs: request.additionalArgs };
+		const pending: PendingTabLaunch = {
+			config,
+			explicit: {
+				sessionId,
+				cwd: request.cwd,
+				startMode: request.startMode === 'resume' ? 'continue' : 'new',
+				resumeKey: request.resumeKey,
+				codexSessionId: request.codexSessionId
+			}
+		};
+
+		const open = async (): Promise<void> => {
+			this.pendingLaunch = pending;
+			try {
+				const leaf = this.app.workspace.getLeaf('tab');
+				await leaf.setViewState({
+					type: VIEW_TYPE_CLAUDE_SESSION,
+					state: { initialLaunchConfig: config },
+					active: true
+				});
+				void this.app.workspace.revealLeaf(leaf);
+			} finally {
+				// If no view consumed the slot, don't let the next user-opened tab inherit it.
+				if (this.pendingLaunch === pending) this.pendingLaunch = null;
+			}
+		};
+		const run = this.tabOpenQueue.then(open);
+		this.tabOpenQueue = run.catch(() => undefined);
+
+		return new Promise<Session>((resolve, reject) => {
+			const startedAt = Date.now();
+			let settled = false;
+			const settle = (finish: () => void): void => {
+				if (settled) return;
+				settled = true;
+				window.clearInterval(poll);
+				unsubscribe();
+				finish();
+			};
+			const check = (): void => {
+				const session = this.sessionManager.getSession(sessionId);
+				if (session) {
+					settle(() => resolve(session));
+				} else if (Date.now() - startedAt > API_SESSION_START_TIMEOUT_MS) {
+					settle(() => reject(new Error(`createSession: session ${sessionId} did not start within ${API_SESSION_START_TIMEOUT_MS} ms`)));
+				}
+			};
+			// onChange fires synchronously when a spawned session is registered, so a process
+			// that exits (and is dropped) right away is still caught. The poll covers spawn
+			// failures, which register an 'error' session without emitting a change.
+			const unsubscribe = this.sessionManager.onChange(check);
+			const poll = window.setInterval(check, 50);
+			run.catch((error: unknown) => {
+				settle(() => reject(error instanceof Error ? error : new Error(String(error))));
+			});
+		});
 	}
 
 	applyTerminalAppearanceToOpenSessions(options?: { resetFontSize?: boolean }): void {

@@ -94,6 +94,122 @@ Monitor a JSONL file for agent hook events and display notifications.
 - Wrap selection in code block
 - Include note file path
 
+## Public API
+
+The plugin exposes a small, versioned API for reading and driving sessions from outside the plugin — for example from an agent running in a TAT tab, an external terminal, or another plugin. It lives on the plugin instance:
+
+```js
+app.plugins.plugins["terminal-agent-tabs"].api
+```
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `version` | `number` | API version. Currently `1`. |
+| `listSessions()` | `() => PublicSessionInfo[]` | Snapshot of every session. Returns fresh plain objects on each call (safe to `JSON.stringify`; mutating them has no effect on the plugin). |
+| `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
+| `sendInput(sessionId, text)` | `(string, string) => boolean` | Type into a session. See [Sending input](#sending-input). |
+
+### Calling it from a terminal
+
+With Obsidian's command line interface enabled (Settings → Advanced → Command line interface; Obsidian 1.12.4+):
+
+```sh
+obsidian eval code='JSON.stringify(app.plugins.plugins["terminal-agent-tabs"].api.listSessions())'
+```
+
+If `obsidian` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian`.
+
+Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI binary can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions. For the same reason, launch Obsidian itself from the Dock or Finder, not from a TAT tab or an agent's shell. A launched app inherits the launching shell's environment, and every tab then inherits it too.
+
+Example output (formatted):
+
+```json
+[
+  {
+    "sessionId": "97b0d7b8-2169-429b-8a75-b8a08bc14189",
+    "cliId": "claude",
+    "status": "running",
+    "agentActivity": "blocked",
+    "agentActivityChangedAt": "2026-10-12T08:01:12.345Z",
+    "cwd": "/Users/me/vault",
+    "title": "Refactor parser",
+    "createdAt": "2026-10-12T07:55:00.000Z",
+    "exitCode": null
+  }
+]
+```
+
+### `PublicSessionInfo` fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `sessionId` | `string` | Unique id of the tab's session. It stays the same across in-place restarts of the tab, but a new id is assigned when Obsidian restarts. Also available inside the session as `$TAT_SESSION_ID`. |
+| `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
+| `status` | `"running" \| "exited" \| "error"` | Process liveness. `error` = the CLI failed to start. A session is removed from the list once its process exits, while its tab stays open until restarted or closed. So `exited` is normally not observed. |
+| `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
+| `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
+| `cwd` | `string` | Directory the session was launched in. This is not updated when a shell `cd`s elsewhere. |
+| `title` | `string` | Tab title, without the activity marker. |
+| `createdAt` | `string` | ISO 8601 time the session was spawned. |
+| `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. Because exited sessions leave the list, this is normally `null`. |
+
+### Opening a session
+
+`createSession()` opens a new tab and focuses it, the same way the "New session tab" command does. It resolves with the new session's `PublicSessionInfo` once the session has been registered. `obsidian eval` waits for the promise:
+
+```sh
+obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession({cliId:"codex", cwd:"/Users/me/repo"}).then(JSON.stringify)'
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `cliId` | `string` | The default CLI in settings | CLI profile id, e.g. `claude`, `codex`, or `__default_shell__`. |
+| `cwd` | `string` | Vault root | Absolute path of an existing directory. |
+| `additionalArgs` | `string[]` | `[]` | Extra arguments appended to the CLI command line. |
+| `startMode` | `"new" \| "resume"` | `"new"` | `"new"` always starts a fresh conversation. Codex too: it does not resume just because a `cwd` is given. `"resume"` continues an earlier conversation. |
+| `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. |
+
+The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds. If the CLI fails to spawn, the promise resolves with `status: "error"`.
+
+### Sending input
+
+`sendInput(sessionId, text)` writes `text` to the session's terminal exactly as if it were typed, and returns `true`. Use `\r` for Enter and `\x1b` for Esc:
+
+```sh
+obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.sendInput("<sessionId>", "npm test\r")'
+```
+
+It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, sending Enter or a lone Esc clears a `blocked` state.
+
+To submit a prompt to a full-screen agent UI such as Claude Code, send the text and the `\r` in two separate calls. These UIs may treat a multi-character write as a paste. A `\r` inside a paste is not taken as Enter, so the text stays in the input box unsent. In testing with Claude Code, a short prompt with a trailing `\r` was submitted, but a longer one was not:
+
+```js
+api.sendInput(id, "Summarize the open TODOs");
+api.sendInput(id, "\r");
+```
+
+Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent doesn't type into its own tab.
+
+### Identifying the current session
+
+Every session is started with the environment variable `TAT_SESSION_ID` set to its `sessionId`. A process running inside a tab (an agent, a script, a shell) can use it to find its own entry in `listSessions()`, for example to exclude its own tab before acting on others:
+
+```sh
+echo "$TAT_SESSION_ID"
+```
+
+The variable is always set by TAT itself, so a value inherited from an outer tab is overwritten.
+
+### Stability
+
+The API object and the `PublicSessionInfo` shape above are a compatibility promise:
+
+- Within a `version`, the documented members and fields will not be removed, renamed, or change type.
+- New fields or members may be added without changing `version`. Ignore fields you don't recognize.
+- Any breaking change increments `version`. Check it before relying on the shape.
+
+Everything else on the plugin instance (`sessionManager`, view state passed to `setViewState`, internal fields) is implementation detail and may change in any release without notice.
+
 ## Development
 
 ```bash
