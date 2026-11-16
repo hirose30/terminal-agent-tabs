@@ -171,7 +171,9 @@ obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession
 | `startMode` | `"new" \| "resume"` | `"new"` | `"new"` always starts a fresh conversation. Codex too: it does not resume just because a `cwd` is given. `"resume"` continues an earlier conversation. |
 | `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. |
 
-The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds. If the CLI fails to spawn, the promise resolves with `status: "error"`.
+The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds.
+
+A CLI that can't be run, for example because its executable doesn't exist, does not make the promise reject. The promise resolves with `status: "running"`, the tab shows the error, and the session leaves `listSessions()` shortly after (within 1.5 seconds in testing). To confirm that the CLI really started, wait briefly and check that the session is still in `listSessions()`. `status: "error"` means that TAT could not start its own Python helper process, not that the CLI failed.
 
 ### Sending input
 
