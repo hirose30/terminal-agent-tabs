@@ -21,6 +21,7 @@ import type {
 import { isSafeResumeKey } from './PersistedSessionState';
 import { buildHookSettingsPayload } from './HookLogMaintenance';
 import { SESSION_ID_ENV_VAR } from './PublicApi';
+import { scrubInheritedEnv } from './SpawnEnv';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
 export const SPECIAL_CLI_ID_DEFAULT_SHELL = '__default_shell__';
@@ -201,8 +202,14 @@ export class SessionManager {
 
 	private getSpawnEnv(sessionId: string): NodeJS.ProcessEnv {
 		const envPath = process.env.PATH || '';
+		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
+		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
+		const { env: inherited, removed } = scrubInheritedEnv(process.env);
+		if (removed.length > 0 && this.isDebugEnabled()) {
+			console.debug('[TerminalAgentTabs] Not passing inherited env to session:', removed.join(', '));
+		}
 		const env: NodeJS.ProcessEnv = {
-			...process.env,
+			...inherited,
 			PATH: this.buildPathEnv(envPath),
 			TERM: 'xterm-256color',
 			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR,
