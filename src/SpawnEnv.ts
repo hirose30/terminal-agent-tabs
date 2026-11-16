@@ -52,7 +52,8 @@ const INHERITED_IDENTITY_PREFIXES: readonly string[] = [
 	'ITERM_',
 	'KITTY_',
 	'WEZTERM_',
-	'VSCODE_',
+	// Not VSCODE_*: a VS Code terminal also exports GIT_ASKPASS, whose helper reads
+	// VSCODE_GIT_* — removing one without the other would break git credential prompts.
 	'ZELLIJ_',
 	// An outer TAT tab's own markers (TAT sets fresh values for its tabs).
 	'TAT_'

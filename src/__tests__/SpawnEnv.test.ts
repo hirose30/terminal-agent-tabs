@@ -96,7 +96,7 @@ describe('scrubInheritedEnv', () => {
 describe('isInheritedIdentityVar', () => {
 	it('matches multiplexer and other terminal markers', () => {
 		for (const name of ['TMUX', 'TMUX_PANE', 'STY', 'ZELLIJ', 'ZELLIJ_SESSION_NAME',
-			'ITERM_SESSION_ID', 'KITTY_WINDOW_ID', 'WEZTERM_PANE', 'VSCODE_INJECTION',
+			'ITERM_SESSION_ID', 'KITTY_WINDOW_ID', 'WEZTERM_PANE',
 			'TERM_SESSION_ID', 'LC_TERMINAL']) {
 			expect(isInheritedIdentityVar(name), name).toBe(true);
 		}
@@ -105,6 +105,16 @@ describe('isInheritedIdentityVar', () => {
 	it("matches an outer TAT tab's own markers", () => {
 		expect(isInheritedIdentityVar('TAT_SESSION_ID')).toBe(true);
 		expect(isInheritedIdentityVar('TAT_REAL_ZDOTDIR')).toBe(true);
+	});
+
+	it('keeps VS Code terminal variables, which GIT_ASKPASS depends on', () => {
+		const { env, removed } = scrubInheritedEnv({
+			GIT_ASKPASS: '/vscode/askpass.sh',
+			VSCODE_GIT_ASKPASS_NODE: '/vscode/node',
+			VSCODE_GIT_IPC_HANDLE: '/tmp/vscode-git.sock'
+		});
+		expect(removed).toEqual([]);
+		expect(env).toHaveProperty('VSCODE_GIT_IPC_HANDLE');
 	});
 
 	it('does not match look-alike names', () => {
