@@ -179,7 +179,14 @@ The promise rejects without opening a tab when an option is invalid. Examples: a
 obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.sendInput("<sessionId>", "npm test\r")'
 ```
 
-It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, sending Enter or a lone Esc clears a `blocked` state. Some full-screen agent UIs treat a multi-character write that contains `\r` as a paste and don't submit it. If that happens, send the text and the `\r` in two separate calls.
+It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, sending Enter or a lone Esc clears a `blocked` state.
+
+To submit a prompt to a full-screen agent UI such as Claude Code, send the text and the `\r` in two separate calls. These UIs may treat a multi-character write as a paste. A `\r` inside a paste is not taken as Enter, so the text stays in the input box unsent. In testing with Claude Code, a short prompt with a trailing `\r` was submitted, but a longer one was not:
+
+```js
+api.sendInput(id, "Summarize the open TODOs");
+api.sendInput(id, "\r");
+```
 
 Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent doesn't type into its own tab.
 
