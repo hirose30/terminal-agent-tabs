@@ -39,6 +39,12 @@ export interface PublicSessionInfo {
 	agentActivity: 'working' | 'blocked' | 'idle' | 'unknown';
 	/** ISO 8601 time of the last agentActivity change, or null if it never changed. */
 	agentActivityChangedAt: string | null;
+	/**
+	 * ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop
+	 * hook), or null. Set even when agentActivity did not change, e.g. a reply so
+	 * quick that 'working' was never observed.
+	 */
+	lastTurnEndedAt: string | null;
 	/** Directory the session was launched in (not the shell's live cwd). */
 	cwd: string;
 	/** Tab title, with the activity marker stripped. */
@@ -47,7 +53,28 @@ export interface PublicSessionInfo {
 	createdAt: string;
 	/** Process exit code once exited, otherwise null (see `status`). */
 	exitCode: number | null;
+	/**
+	 * Who opened the tab through the API (`createSession({ openedBy })`), e.g. a
+	 * calling tab's sessionId or an outside agent's name. null for tabs the user
+	 * opened, and for API tabs opened without a name. Not kept across restarts.
+	 */
+	openedBy: string | null;
 }
+
+/** Longest `openedBy` name accepted. */
+export const MAX_OPENED_BY_LENGTH = 128;
+
+/** Options accepted by `readScreen()`. */
+export interface ReadScreenOptions {
+	/**
+	 * Return the last N lines of the terminal buffer (scrollback included)
+	 * instead of only the visible screen.
+	 */
+	lines?: number;
+}
+
+/** Largest `lines` value readScreen accepts. */
+export const MAX_READ_LINES = 5000;
 
 /** Options accepted by `createSession()`. Every field is optional. */
 export interface CreateSessionOptions {
@@ -64,6 +91,13 @@ export interface CreateSessionOptions {
 	 * (its session id); optional for Codex (omit to resume the latest in cwd).
 	 */
 	resumeId?: string;
+	/**
+	 * Open the tab behind the active one instead of switching to it, so the
+	 * user's current view and keyboard focus stay where they are. Default false.
+	 */
+	background?: boolean;
+	/** Name of who is opening the tab, reported back as `openedBy` (max 128 chars). */
+	openedBy?: string;
 }
 
 export interface TerminalAgentTabsApi {
@@ -83,6 +117,25 @@ export interface TerminalAgentTabsApi {
 	 * accepts input.
 	 */
 	sendInput(sessionId: string, text: string): boolean;
+	/**
+	 * Type `text` into the session and then press Enter as a separate keystroke,
+	 * so agent TUIs that treat a fast multi-character write as a paste still
+	 * submit it. Resolves false (and writes nothing) when the session is unknown
+	 * or no longer accepts input.
+	 */
+	sendMessage(sessionId: string, text: string): Promise<boolean>;
+	/**
+	 * Plain text of the session's terminal: the visible screen, or the last
+	 * `options.lines` lines including scrollback. null when the session has no
+	 * open tab. A tab opened in the background keeps its initial size (80x24)
+	 * until it is shown, so read long output with `lines`.
+	 */
+	readScreen(sessionId: string, options?: ReadScreenOptions): string | null;
+	/**
+	 * Close the session's tab (ending its process), keeping the active tab where
+	 * it is. Returns false when the session has no open tab.
+	 */
+	closeSession(sessionId: string): boolean;
 }
 
 /** What the plugin knows about a CLI profile, as far as createSession validation needs. */
@@ -113,6 +166,8 @@ export interface ResolvedCreateSession {
 	resumeKey?: string;
 	/** Codex (continue-latest) session id to resume; absent = latest in cwd. */
 	codexSessionId?: string;
+	background: boolean;
+	openedBy: string | null;
 }
 
 function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
@@ -165,7 +220,18 @@ export function resolveCreateSessionOptions(raw: unknown, ctx: CreateSessionCont
 	const startMode = rawMode === 'resume' ? 'resume' : 'new';
 	const resumeId = optionalString(obj, 'resumeId');
 
-	const resolved: ResolvedCreateSession = { cliId, cwd, additionalArgs, startMode };
+	const rawBackground = obj.background;
+	if (rawBackground !== undefined && rawBackground !== null && typeof rawBackground !== 'boolean') {
+		throw new Error('createSession: background must be a boolean');
+	}
+	const background = rawBackground === true;
+
+	const openedBy = optionalString(obj, 'openedBy') ?? null;
+	if (openedBy !== null && openedBy.length > MAX_OPENED_BY_LENGTH) {
+		throw new Error(`createSession: openedBy must be at most ${MAX_OPENED_BY_LENGTH} characters`);
+	}
+
+	const resolved: ResolvedCreateSession = { cliId, cwd, additionalArgs, startMode, background, openedBy };
 	if (startMode === 'new') {
 		if (resumeId !== undefined) {
 			throw new Error('createSession: resumeId is only valid with startMode "resume"');
@@ -212,45 +278,99 @@ export interface PublicApiDeps {
 	writeToSession(sessionId: string, text: string): void;
 	/** Record that the user answered/cancelled (clears 'blocked'), as typing in the tab does. */
 	markUserInput(sessionId: string): void;
+	/** Who opened the session through the API, if recorded. */
+	getOpenedBy(sessionId: string): string | null;
+	/** Terminal text of the session's open tab, or null when it has none. */
+	readScreen(sessionId: string, lines: number | undefined): string | null;
+	/** Close the session's tab; false when it has none. */
+	closeSession(sessionId: string): boolean;
+	/** Wait between typing a message and pressing Enter (injected for tests). */
+	delay(ms: number): Promise<void>;
 }
+
+/** Pause between a message's text and its Enter, so TUIs finish ingesting the paste first. */
+export const SUBMIT_DELAY_MS = 300;
 
 /** Whether a session can take input right now: running with a writable stdin. */
 export function canAcceptInput(session: Session): boolean {
 	return session.status === 'running' && !!session.process?.stdin?.writable;
 }
 
-export function toPublicSessionInfo(session: Session): PublicSessionInfo {
+export function toPublicSessionInfo(session: Session, openedBy: string | null = null): PublicSessionInfo {
 	return {
 		sessionId: session.sessionId,
 		cliId: session.cliId,
 		status: session.status,
 		agentActivity: session.agentActivity,
 		agentActivityChangedAt: session.agentActivityChangedAt ? session.agentActivityChangedAt.toISOString() : null,
+		lastTurnEndedAt: session.lastTurnEndedAt ? session.lastTurnEndedAt.toISOString() : null,
 		cwd: session.launchCwd,
 		title: session.headerText,
 		createdAt: session.createdAt.toISOString(),
-		exitCode: session.exitCode
+		exitCode: session.exitCode,
+		openedBy
 	};
 }
 
+function requireString(method: string, name: string, value: unknown): asserts value is string {
+	if (typeof value !== 'string') {
+		throw new Error(`${method}: ${name} must be a string`);
+	}
+}
+
+/** Validate readScreen's `lines` option; undefined means "visible screen only". */
+export function resolveReadLines(options: unknown): number | undefined {
+	if (options === undefined || options === null) return undefined;
+	if (typeof options !== 'object' || Array.isArray(options)) {
+		throw new Error('readScreen: options must be an object');
+	}
+	const lines = (options as Record<string, unknown>).lines;
+	if (lines === undefined || lines === null) return undefined;
+	if (typeof lines !== 'number' || !Number.isInteger(lines) || lines < 1 || lines > MAX_READ_LINES) {
+		throw new Error(`readScreen: lines must be an integer from 1 to ${MAX_READ_LINES}`);
+	}
+	return lines;
+}
+
 export function createPublicApi(deps: PublicApiDeps): TerminalAgentTabsApi {
+	const info = (session: Session): PublicSessionInfo =>
+		toPublicSessionInfo(session, deps.getOpenedBy(session.sessionId));
+	const writeInput = (sessionId: string, text: string): boolean => {
+		const session = deps.getSession(sessionId);
+		if (!session || !canAcceptInput(session)) return false;
+		// Mirror the tab's own keyboard path: Enter / lone Esc answers a blocked prompt.
+		if (isBlockedClearingInput(text)) deps.markUserInput(sessionId);
+		deps.writeToSession(sessionId, text);
+		return true;
+	};
 	return Object.freeze({
 		version: PUBLIC_API_VERSION,
-		listSessions: (): PublicSessionInfo[] => Array.from(deps.getSessions(), toPublicSessionInfo),
+		listSessions: (): PublicSessionInfo[] => Array.from(deps.getSessions(), info),
 		createSession: async (options?: CreateSessionOptions): Promise<PublicSessionInfo> => {
 			const request = resolveCreateSessionOptions(options, deps.getCreateSessionContext());
-			return toPublicSessionInfo(await deps.openSession(request));
+			return info(await deps.openSession(request));
 		},
 		sendInput: (sessionId: string, text: string): boolean => {
 			if (typeof sessionId !== 'string' || typeof text !== 'string') {
 				throw new Error('sendInput: sessionId and text must be strings');
 			}
-			const session = deps.getSession(sessionId);
-			if (!session || !canAcceptInput(session)) return false;
-			// Mirror the tab's own keyboard path: Enter / lone Esc answers a blocked prompt.
-			if (isBlockedClearingInput(text)) deps.markUserInput(sessionId);
-			deps.writeToSession(sessionId, text);
-			return true;
+			return writeInput(sessionId, text);
+		},
+		sendMessage: async (sessionId: string, text: string): Promise<boolean> => {
+			requireString('sendMessage', 'sessionId', sessionId);
+			requireString('sendMessage', 'text', text);
+			if (!text) throw new Error('sendMessage: text must not be empty');
+			if (!writeInput(sessionId, text)) return false;
+			await deps.delay(SUBMIT_DELAY_MS);
+			return writeInput(sessionId, '\r');
+		},
+		readScreen: (sessionId: string, options?: ReadScreenOptions): string | null => {
+			requireString('readScreen', 'sessionId', sessionId);
+			return deps.readScreen(sessionId, resolveReadLines(options));
+		},
+		closeSession: (sessionId: string): boolean => {
+			requireString('closeSession', 'sessionId', sessionId);
+			return deps.closeSession(sessionId);
 		}
 	});
 }

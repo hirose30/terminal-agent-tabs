@@ -3,8 +3,12 @@ import {
 	canAcceptInput,
 	createPublicApi,
 	resolveCreateSessionOptions,
+	resolveReadLines,
 	toPublicSessionInfo,
+	MAX_OPENED_BY_LENGTH,
+	MAX_READ_LINES,
 	PUBLIC_API_VERSION,
+	SUBMIT_DELAY_MS,
 	SESSION_ID_ENV_VAR,
 	type CreateSessionContext,
 	type PublicApiDeps
@@ -62,6 +66,10 @@ function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<Public
 		getSession: () => undefined,
 		writeToSession: () => undefined,
 		markUserInput: () => undefined,
+		getOpenedBy: () => null,
+		readScreen: () => null,
+		closeSession: () => false,
+		delay: () => Promise.resolve(),
 		...overrides
 	});
 }
@@ -74,10 +82,12 @@ describe('toPublicSessionInfo', () => {
 			status: 'running',
 			agentActivity: 'idle',
 			agentActivityChangedAt: '2026-10-12T08:00:05.000Z',
+			lastTurnEndedAt: null,
 			cwd: '/Users/me/project',
 			title: 'My task',
 			createdAt: '2026-10-12T08:00:00.000Z',
-			exitCode: null
+			exitCode: null,
+			openedBy: null
 		});
 	});
 
@@ -94,10 +104,17 @@ describe('toPublicSessionInfo', () => {
 			'createdAt',
 			'cwd',
 			'exitCode',
+			'lastTurnEndedAt',
+			'openedBy',
 			'sessionId',
 			'status',
 			'title'
 		]);
+	});
+
+	it('maps the last turn end time', () => {
+		const at = new Date('2026-10-12T08:01:00.000Z');
+		expect(toPublicSessionInfo(makeSession({ lastTurnEndedAt: at })).lastTurnEndedAt).toBe('2026-10-12T08:01:00.000Z');
 	});
 
 	it('maps a never-changed activity time to null', () => {
@@ -185,14 +202,16 @@ describe('resolveCreateSessionOptions', () => {
 			cliId: 'claude',
 			cwd: '/vault',
 			additionalArgs: [],
-			startMode: 'new'
+			startMode: 'new',
+			background: false,
+			openedBy: null
 		});
 	});
 
 	it('passes through cliId, cwd and additionalArgs (trimmed strings, copied args)', () => {
 		const args = ['--model', 'x'];
 		const resolved = resolveCreateSessionOptions({ cliId: ' codex ', cwd: '/work/repo ', additionalArgs: args }, ctx);
-		expect(resolved).toEqual({ cliId: 'codex', cwd: '/work/repo', additionalArgs: ['--model', 'x'], startMode: 'new' });
+		expect(resolved).toEqual({ cliId: 'codex', cwd: '/work/repo', additionalArgs: ['--model', 'x'], startMode: 'new', background: false, openedBy: null });
 		expect(resolved.additionalArgs).not.toBe(args);
 	});
 
@@ -244,7 +263,9 @@ describe('resolveCreateSessionOptions', () => {
 				cwd: '/vault',
 				additionalArgs: [],
 				startMode: 'resume',
-				resumeKey: 'known-conversation'
+				resumeKey: 'known-conversation',
+				background: false,
+				openedBy: null
 			});
 		});
 
@@ -278,7 +299,7 @@ describe('createPublicApi().createSession', () => {
 			}
 		});
 		const info = await api.createSession({ cliId: 'codex', cwd: '/work/repo' });
-		expect(requests).toEqual([{ cliId: 'codex', cwd: '/work/repo', additionalArgs: [], startMode: 'new' }]);
+		expect(requests).toEqual([{ cliId: 'codex', cwd: '/work/repo', additionalArgs: [], startMode: 'new', background: false, openedBy: null }]);
 		expect(info.sessionId).toBe('new-id');
 		expect(info.cwd).toBe('/work/repo');
 		expect(Object.keys(info)).not.toContain('process');
@@ -359,5 +380,105 @@ describe('createPublicApi().sendInput', () => {
 		const { api } = setup(makeSession({ process: fakeProcess(true) }));
 		expect(() => api.sendInput(1 as unknown as string, 'x')).toThrow(/must be strings/);
 		expect(() => api.sendInput('sess-1', undefined as unknown as string)).toThrow(/must be strings/);
+	});
+});
+
+describe('resolveCreateSessionOptions: background and openedBy', () => {
+	const ctx = makeContext();
+
+	it('passes background and a trimmed openedBy through', () => {
+		const resolved = resolveCreateSessionOptions({ background: true, openedBy: ' grok ' }, ctx);
+		expect(resolved.background).toBe(true);
+		expect(resolved.openedBy).toBe('grok');
+	});
+
+	it('rejects a non-boolean background and an over-long openedBy', () => {
+		expect(() => resolveCreateSessionOptions({ background: 'yes' }, ctx)).toThrow(/background must be a boolean/);
+		expect(() => resolveCreateSessionOptions({ openedBy: 'x'.repeat(MAX_OPENED_BY_LENGTH + 1) }, ctx)).toThrow(/openedBy must be at most/);
+	});
+});
+
+describe('createPublicApi(): openedBy', () => {
+	it('reports who opened each session', () => {
+		const api = apiOver(() => [makeSession({ sessionId: 'a' }), makeSession({ sessionId: 'b' })], {
+			getOpenedBy: (id) => (id === 'b' ? 'grok' : null)
+		});
+		expect(api.listSessions().map((s) => s.openedBy)).toEqual([null, 'grok']);
+	});
+});
+
+describe('createPublicApi().sendMessage', () => {
+	function setup(session: Session | undefined) {
+		const events: string[] = [];
+		const api = apiOver(() => [], {
+			getSession: (id) => (session && session.sessionId === id ? session : undefined),
+			writeToSession: (_id, text) => { events.push(`write:${JSON.stringify(text)}`); },
+			delay: (ms) => {
+				events.push(`delay:${ms}`);
+				return Promise.resolve();
+			}
+		});
+		return { api, events };
+	}
+
+	it('types the text, waits, then presses Enter as a separate write', async () => {
+		const { api, events } = setup(makeSession({ process: fakeProcess(true) }));
+		await expect(api.sendMessage('sess-1', 'line 1\nline 2')).resolves.toBe(true);
+		expect(events).toEqual(['write:"line 1\\nline 2"', `delay:${SUBMIT_DELAY_MS}`, 'write:"\\r"']);
+	});
+
+	it('resolves false and writes nothing for a session that cannot take input', async () => {
+		const { api, events } = setup(makeSession({ process: fakeProcess(true), status: 'exited' }));
+		await expect(api.sendMessage('sess-1', 'hi')).resolves.toBe(false);
+		expect(events).toEqual([]);
+	});
+
+	it('rejects empty or non-string text', async () => {
+		const { api } = setup(makeSession({ process: fakeProcess(true) }));
+		await expect(api.sendMessage('sess-1', '')).rejects.toThrow(/must not be empty/);
+		await expect(api.sendMessage('sess-1', 3 as unknown as string)).rejects.toThrow(/text must be a string/);
+	});
+});
+
+describe('createPublicApi().readScreen', () => {
+	it('passes the validated line count to the plugin and returns its text', () => {
+		const calls: Array<[string, number | undefined]> = [];
+		const api = apiOver(() => [], {
+			readScreen: (id, lines) => {
+				calls.push([id, lines]);
+				return 'screen';
+			}
+		});
+		expect(api.readScreen('sess-1')).toBe('screen');
+		expect(api.readScreen('sess-1', { lines: 200 })).toBe('screen');
+		expect(calls).toEqual([['sess-1', undefined], ['sess-1', 200]]);
+	});
+
+	it('returns null for a session without a tab', () => {
+		expect(apiOver(() => []).readScreen('nope')).toBeNull();
+	});
+
+	it('rejects bad line counts', () => {
+		const api = apiOver(() => []);
+		expect(() => api.readScreen('sess-1', { lines: 0 })).toThrow(/lines must be an integer/);
+		expect(() => api.readScreen('sess-1', { lines: 1.5 })).toThrow(/lines must be an integer/);
+		expect(() => api.readScreen('sess-1', { lines: MAX_READ_LINES + 1 })).toThrow(/lines must be an integer/);
+		expect(() => resolveReadLines('x')).toThrow(/options must be an object/);
+	});
+});
+
+describe('createPublicApi().closeSession', () => {
+	it('returns what the plugin reports', () => {
+		const closed: string[] = [];
+		const api = apiOver(() => [], {
+			closeSession: (id) => {
+				closed.push(id);
+				return id === 'sess-1';
+			}
+		});
+		expect(api.closeSession('sess-1')).toBe(true);
+		expect(api.closeSession('nope')).toBe(false);
+		expect(closed).toEqual(['sess-1', 'nope']);
+		expect(() => api.closeSession(1 as unknown as string)).toThrow(/sessionId must be a string/);
 	});
 });

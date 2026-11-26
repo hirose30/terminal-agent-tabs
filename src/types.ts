@@ -64,6 +64,8 @@ export interface ExplicitTabLaunch {
 	resumeKey?: string;
 	/** Codex session id to resume (startMode 'continue'); absent = latest in cwd. */
 	codexSessionId?: string;
+	/** Opened behind the active tab: don't take keyboard focus when the session starts. */
+	background?: boolean;
 }
 
 /** Tab-open request handed from the plugin to the next session view (consumed in onOpen). */
@@ -83,6 +85,8 @@ export interface Session {
 	status: SessionStatus;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
+	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
+	lastTurnEndedAt?: Date | null;
 	exitCode: number | null;
 	createdAt: Date;
 	cliId: string;

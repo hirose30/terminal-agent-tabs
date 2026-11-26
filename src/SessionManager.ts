@@ -919,6 +919,9 @@ export class SessionManager {
 	updateSessionActivity(sessionId: string, event: AgentActivityEvent): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
+		// A turn that ends while already idle (a quick reply whose spinner was never seen)
+		// changes no state, so record the turn end itself for API callers waiting on a reply.
+		if (event === 'hook-stop') session.lastTurnEndedAt = new Date();
 		const next = nextAgentActivity(session.agentActivity, event);
 		if (session.agentActivity !== next) {
 			session.agentActivity = next;

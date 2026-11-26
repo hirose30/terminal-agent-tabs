@@ -103,6 +103,22 @@ export class ClaudeSessionView extends ItemView {
 		return 'terminal';
 	}
 
+	/**
+	 * Plain text for the public API: the visible screen, or the last `lines` lines of the
+	 * active buffer (scrollback included). Trailing blank lines are dropped.
+	 */
+	readScreenText(lines?: number): string {
+		if (!this.terminal) return '';
+		if (lines === undefined) return this.getVisibleTerminalText().replace(/\s+$/, '');
+		const buffer = this.terminal.buffer.active;
+		const out: string[] = [];
+		for (let index = 0; index < buffer.length; index++) {
+			out.push(buffer.getLine(index)?.translateToString(true) ?? '');
+		}
+		while (out.length > 0 && out[out.length - 1].trim() === '') out.pop();
+		return out.slice(-lines).join('\n');
+	}
+
 	/** Snapshot the active bottom screen so TUI cursor movement cannot leave stale raw lines. */
 	private getVisibleTerminalText(): string {
 		if (!this.terminal) return '';
@@ -453,7 +469,7 @@ export class ClaudeSessionView extends ItemView {
 				this.codexSessionId = launch.codexSessionId ?? null;
 			}
 			this.startSession(launch.startMode, { cwd: launch.cwd });
-			if (this.terminal) {
+			if (this.terminal && !launch.background) {
 				this.terminal.focus();
 			}
 			return;

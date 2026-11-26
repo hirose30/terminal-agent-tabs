@@ -2,48 +2,279 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	CLI_COMMAND_PREFIX,
 	CLI_COMMANDS,
+	WAIT_DEFAULT_TIMEOUT_MS,
+	WAIT_POLL_MS,
+	checkControl,
 	cliError,
+	handleClose,
 	handleList,
+	handleNew,
+	handleRead,
+	handleSend,
+	handleWait,
+	isWaitSettled,
 	registerCliCommands,
+	unescapeText,
 	wrapCliHandler,
 	type CliCommandSpec,
+	type CliContext,
 } from '../CliCommands';
 import type { PublicSessionInfo, TerminalAgentTabsApi } from '../PublicApi';
 
-function fakeApi(sessions: PublicSessionInfo[] = []): TerminalAgentTabsApi {
+function info(overrides: Partial<PublicSessionInfo> = {}): PublicSessionInfo {
 	return {
-		version: 1,
-		listSessions: () => sessions,
-		createSession: vi.fn(),
-		sendInput: vi.fn(),
-	} as unknown as TerminalAgentTabsApi;
+		sessionId: 'child',
+		cliId: 'claude',
+		status: 'running',
+		agentActivity: 'idle',
+		agentActivityChangedAt: '2026-11-26T00:00:00.000Z',
+		lastTurnEndedAt: null,
+		cwd: '/vault',
+		title: 'claude',
+		createdAt: '2026-11-26T00:00:00.000Z',
+		exitCode: null,
+		openedBy: 'parent',
+		...overrides,
+	};
 }
 
-const SAMPLE = { sessionId: 's1', name: 'claude' } as unknown as PublicSessionInfo;
+function makeMocks() {
+	return {
+		createSession: vi.fn((_options?: unknown) => Promise.resolve(info())),
+		sendInput: vi.fn((_id: string, _text: string) => true),
+		sendMessage: vi.fn((_id: string, _text: string) => Promise.resolve(true)),
+		readScreen: vi.fn((_id: string, _options?: unknown): string | null => 'screen text'),
+		closeSession: vi.fn((_id: string) => true),
+	};
+}
+
+type ApiMocks = ReturnType<typeof makeMocks>;
+
+function fakeApi(sessions: PublicSessionInfo[] = [], overrides: Partial<Record<keyof ApiMocks, unknown>> = {}) {
+	const mocks = { ...makeMocks(), ...overrides } as ApiMocks;
+	const api = { version: 1, listSessions: () => sessions, ...mocks } as unknown as TerminalAgentTabsApi;
+	return Object.assign(api, { mocks });
+}
+
+function ctxOver(api: TerminalAgentTabsApi, start = Date.parse('2026-11-26T01:00:00.000Z')): CliContext & { clock: { t: number } } {
+	const clock = { t: start };
+	return {
+		api,
+		clock,
+		now: () => clock.t,
+		sleep: (ms) => {
+			clock.t += ms;
+			return Promise.resolve();
+		},
+	};
+}
+
+const parse = (s: string) => JSON.parse(s) as Record<string, unknown>;
 
 describe('handleList', () => {
 	it('answers one line of JSON with ok, apiVersion and the sessions', () => {
-		const out = handleList(fakeApi([SAMPLE]));
+		const out = handleList(fakeApi([info()]));
 		expect(out).not.toContain('\n');
-		expect(JSON.parse(out)).toEqual({ ok: true, apiVersion: 1, sessions: [SAMPLE] });
-	});
-
-	it('returns an empty list when no tabs are open', () => {
-		expect(JSON.parse(handleList(fakeApi()))).toEqual({ ok: true, apiVersion: 1, sessions: [] });
+		expect(parse(out)).toEqual({ ok: true, apiVersion: 1, sessions: [info()] });
 	});
 });
 
 describe('cliError', () => {
 	it('answers ok:false with a code and message', () => {
-		expect(JSON.parse(cliError('bad_flag', 'nope'))).toEqual({
-			ok: false,
-			error: { code: 'bad_flag', message: 'nope' },
+		expect(parse(cliError('bad_flag', 'nope'))).toEqual({ ok: false, error: { code: 'bad_flag', message: 'nope' } });
+	});
+});
+
+describe('checkControl', () => {
+	const opts = { force: false, refuseWhileWorking: true };
+
+	it('allows the caller that opened the tab', () => {
+		expect(checkControl('parent', info(), opts)).toBeNull();
+	});
+
+	it('refuses a missing tab', () => {
+		expect(checkControl('parent', undefined, opts)?.code).toBe('not_found');
+	});
+
+	it('refuses the caller\'s own tab, even with force', () => {
+		const own = info({ sessionId: 'parent', openedBy: 'parent' });
+		expect(checkControl('parent', own, opts)?.code).toBe('self_target');
+		expect(checkControl('parent', own, { ...opts, force: true })?.code).toBe('self_target');
+	});
+
+	it('refuses tabs opened by someone else or by the user unless forced', () => {
+		expect(checkControl('grok', info(), opts)?.code).toBe('not_opened_by_caller');
+		const userTab = info({ openedBy: null });
+		expect(checkControl('grok', userTab, opts)?.message).toMatch(/opened by the user/);
+		expect(checkControl('grok', userTab, { ...opts, force: true })).toBeNull();
+	});
+
+	it('refuses a working agent for send unless forced', () => {
+		const busy = info({ agentActivity: 'working' });
+		expect(checkControl('parent', busy, opts)?.code).toBe('busy');
+		expect(checkControl('parent', busy, { ...opts, force: true })).toBeNull();
+		expect(checkControl('parent', busy, { force: false, refuseWhileWorking: false })).toBeNull();
+	});
+});
+
+describe('isWaitSettled', () => {
+	it('is not settled while working', () => {
+		expect(isWaitSettled(info({ agentActivity: 'working' }), undefined)).toBe(false);
+	});
+
+	it('without since, settles on any non-working state', () => {
+		expect(isWaitSettled(info({ agentActivity: 'idle' }), undefined)).toBe(true);
+		expect(isWaitSettled(info({ agentActivity: 'blocked' }), undefined)).toBe(true);
+	});
+
+	it('with since, needs a state change after that time', () => {
+		const since = Date.parse('2026-11-26T00:00:10.000Z');
+		expect(isWaitSettled(info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z' }), since)).toBe(false);
+		expect(isWaitSettled(info({ agentActivityChangedAt: '2026-11-26T00:00:20.000Z' }), since)).toBe(true);
+		expect(isWaitSettled(info({ agentActivityChangedAt: null }), since)).toBe(false);
+	});
+
+	it('with since, also settles on a turn that ended after it without a state change', () => {
+		const since = Date.parse('2026-11-26T00:00:10.000Z');
+		const quickReply = info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z', lastTurnEndedAt: '2026-11-26T00:00:12.000Z' });
+		expect(isWaitSettled(quickReply, since)).toBe(true);
+		const olderTurn = info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z', lastTurnEndedAt: '2026-11-26T00:00:06.000Z' });
+		expect(isWaitSettled(olderTurn, since)).toBe(false);
+	});
+});
+
+describe('unescapeText', () => {
+	it('turns \\n and \\t into newline and tab, and \\\\ into a backslash', () => {
+		expect(unescapeText('a\\nb\\tc\\\\n')).toBe('a\nb\tc\\n');
+	});
+});
+
+describe('handleNew', () => {
+	it('opens in the background by default, recording the caller', async () => {
+		const api = fakeApi();
+		const out = parse(await handleNew(ctxOver(api), { caller: 'grok', profile: 'codex', cwd: '/work' }));
+		expect(api.mocks.createSession).toHaveBeenCalledWith({ cliId: 'codex', cwd: '/work', background: true, openedBy: 'grok' });
+		expect(out).toEqual({ ok: true, session: info() });
+	});
+
+	it('opens in the foreground when asked', async () => {
+		const api = fakeApi();
+		await handleNew(ctxOver(api), { caller: 'grok', foreground: 'true' });
+		expect(api.mocks.createSession).toHaveBeenCalledWith({ cliId: undefined, cwd: undefined, background: false, openedBy: 'grok' });
+	});
+
+	it('requires caller', async () => {
+		const spec = CLI_COMMANDS.find((c) => c.action === 'new') as CliCommandSpec;
+		const out = parse(await wrapCliHandler(ctxOver(fakeApi()), spec)({}));
+		expect(out).toEqual({ ok: false, error: { code: 'missing_flag', message: 'caller=<value> is required' } });
+	});
+});
+
+describe('handleSend', () => {
+	it('sends the unescaped text with Enter and returns sentAt', async () => {
+		const api = fakeApi([info()]);
+		const ctx = ctxOver(api);
+		const out = parse(await handleSend(ctx, { caller: 'parent', id: 'child', text: 'hi\\nthere' }));
+		expect(api.mocks.sendMessage).toHaveBeenCalledWith('child', 'hi\nthere');
+		expect(out).toEqual({ ok: true, sessionId: 'child', sentAt: new Date(ctx.clock.t).toISOString() });
+	});
+
+	it('types without Enter when noenter is given', async () => {
+		const api = fakeApi([info()]);
+		await handleSend(ctxOver(api), { caller: 'parent', id: 'child', text: 'y', noenter: 'true' });
+		expect(api.mocks.sendInput).toHaveBeenCalledWith('child', 'y');
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+	});
+
+	it('refuses tabs the caller did not open, without sending', async () => {
+		const api = fakeApi([info({ openedBy: null })]);
+		const out = parse(await handleSend(ctxOver(api), { caller: 'grok', id: 'child', text: 'x' }));
+		expect((out.error as { code: string }).code).toBe('not_opened_by_caller');
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+	});
+
+	it('reports a tab that stopped accepting input', async () => {
+		const api = fakeApi([info()], { sendMessage: vi.fn(() => Promise.resolve(false)) });
+		const out = parse(await handleSend(ctxOver(api), { caller: 'parent', id: 'child', text: 'x' }));
+		expect((out.error as { code: string }).code).toBe('not_accepting_input');
+	});
+});
+
+describe('handleRead', () => {
+	it('returns the screen text and activity', () => {
+		const api = fakeApi([info({ agentActivity: 'blocked' })]);
+		expect(parse(handleRead(ctxOver(api), { id: 'child', lines: '50' }))).toEqual({
+			ok: true, sessionId: 'child', agentActivity: 'blocked', text: 'screen text',
 		});
+		expect(api.mocks.readScreen).toHaveBeenCalledWith('child', { lines: 50 });
+	});
+
+	it('reports a tab that is not open', () => {
+		const api = fakeApi([], { readScreen: vi.fn(() => null) });
+		expect((parse(handleRead(ctxOver(api), { id: 'nope' })).error as { code: string }).code).toBe('not_found');
+	});
+});
+
+describe('handleWait', () => {
+	it('settles once the agent changes state after since', async () => {
+		const target = info({ agentActivity: 'working', agentActivityChangedAt: '2026-11-26T01:00:01.000Z' });
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		const advance = ctx.sleep;
+		let polls = 0;
+		ctx.sleep = (ms) => {
+			polls++;
+			if (polls === 3) {
+				target.agentActivity = 'idle';
+				target.agentActivityChangedAt = '2026-11-26T01:00:05.000Z';
+			}
+			return advance(ms);
+		};
+		const out = parse(await handleWait(ctx, { id: 'child', since: '2026-11-26T01:00:00.000Z' }));
+		expect(out).toEqual({ ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 3 * WAIT_POLL_MS });
+	});
+
+	it('returns settled:false at the timeout', async () => {
+		const api = fakeApi([info({ agentActivity: 'working' })]);
+		const out = parse(await handleWait(ctxOver(api), { id: 'child', timeout: '1000' }));
+		expect(out.settled).toBe(false);
+		expect(out.waitedMs).toBeGreaterThanOrEqual(1000);
+	});
+
+	it('uses the default timeout and refuses tabs without activity tracking', async () => {
+		expect(WAIT_DEFAULT_TIMEOUT_MS).toBe(60000);
+		const api = fakeApi([info({ agentActivity: 'unknown' })]);
+		expect((parse(await handleWait(ctxOver(api), { id: 'child' })).error as { code: string }).code).toBe('activity_unknown');
+	});
+
+	it('rejects a malformed since', async () => {
+		const spec = CLI_COMMANDS.find((c) => c.action === 'wait') as CliCommandSpec;
+		const out = parse(await wrapCliHandler(ctxOver(fakeApi([info()])), spec)({ id: 'child', since: 'yesterday' }));
+		expect((out.error as { code: string }).code).toBe('bad_flag');
+	});
+});
+
+describe('handleClose', () => {
+	it('closes a tab the caller opened', () => {
+		const api = fakeApi([info()]);
+		expect(parse(handleClose(ctxOver(api), { caller: 'parent', id: 'child' }))).toEqual({ ok: true, sessionId: 'child', closed: true });
+		expect(api.mocks.closeSession).toHaveBeenCalledWith('child');
+	});
+
+	it('closes a working tab (only send waits for idle)', () => {
+		const api = fakeApi([info({ agentActivity: 'working' })]);
+		expect(parse(handleClose(ctxOver(api), { caller: 'parent', id: 'child' })).ok).toBe(true);
+	});
+
+	it('refuses the caller\'s own tab', () => {
+		const api = fakeApi([info({ sessionId: 'me', openedBy: 'me' })]);
+		expect((parse(handleClose(ctxOver(api), { caller: 'me', id: 'me', force: 'true' })).error as { code: string }).code).toBe('self_target');
+		expect(api.mocks.closeSession).not.toHaveBeenCalled();
 	});
 });
 
 describe('wrapCliHandler', () => {
-	it('turns a thrown error into a JSON error', async () => {
+	it('turns an unexpected error into a JSON error', async () => {
 		const spec: CliCommandSpec = {
 			action: 'boom',
 			description: 'x',
@@ -52,31 +283,20 @@ describe('wrapCliHandler', () => {
 				throw new Error('kaput');
 			},
 		};
-		const out = await wrapCliHandler(fakeApi(), spec)({});
-		expect(JSON.parse(out)).toEqual({ ok: false, error: { code: 'internal_error', message: 'kaput' } });
-	});
-
-	it('passes the CLI params through', async () => {
-		const handler = vi.fn(() => 'ok');
-		const spec: CliCommandSpec = { action: 'x', description: 'x', flags: null, handler };
-		await wrapCliHandler(fakeApi(), spec)({ caller: 'grok' });
-		expect(handler).toHaveBeenCalledWith(expect.anything(), { caller: 'grok' });
+		const out = await wrapCliHandler(ctxOver(fakeApi()), spec)({});
+		expect(parse(out)).toEqual({ ok: false, error: { code: 'failed', message: 'kaput' } });
 	});
 });
 
 describe('registerCliCommands', () => {
 	it('registers nothing on Obsidian without registerCliHandler', () => {
-		expect(registerCliCommands(undefined, fakeApi())).toBe(0);
+		expect(registerCliCommands(undefined, ctxOver(fakeApi()))).toBe(0);
 	});
 
 	it('registers every command under the plugin id prefix', () => {
 		const register = vi.fn();
-		const count = registerCliCommands(register, fakeApi());
-		expect(count).toBe(CLI_COMMANDS.length);
+		expect(registerCliCommands(register, ctxOver(fakeApi()))).toBe(CLI_COMMANDS.length);
 		const ids = register.mock.calls.map((call) => call[0] as string);
-		expect(ids).toContain(`${CLI_COMMAND_PREFIX}:list`);
-		for (const id of ids) {
-			expect(id.startsWith('terminal-agent-tabs:')).toBe(true);
-		}
+		expect(ids).toEqual(['list', 'new', 'send', 'read', 'wait', 'close'].map((a) => `${CLI_COMMAND_PREFIX}:${a}`));
 	});
 });
