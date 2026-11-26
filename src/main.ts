@@ -32,6 +32,7 @@ import {
 	type ResolvedCreateSession,
 	type TerminalAgentTabsApi
 } from './PublicApi';
+import { registerCliCommands, type CliRegistrar } from './CliCommands';
 
 /** How long api.createSession() waits for the new tab's session to register. */
 const API_SESSION_START_TIMEOUT_MS = 10000;
@@ -85,6 +86,15 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 			writeToSession: (sessionId, text) => this.sessionManager.writeToSession(sessionId, text),
 			markUserInput: (sessionId) => this.sessionManager.updateSessionActivity(sessionId, 'user-input')
 		});
+		// `obsidian terminal-agent-tabs:<action>` commands. registerCliHandler exists only on
+		// Obsidian 1.12.2+ (minAppVersion is lower), so look it up instead of assuming it.
+		const cliHost = this as unknown as { registerCliHandler?: CliRegistrar };
+		registerCliCommands(
+			typeof cliHost.registerCliHandler === 'function'
+				? (command, description, flags, handler) => cliHost.registerCliHandler?.(command, description, flags, handler)
+				: undefined,
+			this.api
+		);
 		ensureEmbeddedResources(this.sessionManager.getPluginDir());
 		// Phase 4: drop scrollback files from tabs closed long ago (recent ones survive for restore).
 		this.sessionManager.pruneScrollback(14 * 24 * 60 * 60 * 1000);
