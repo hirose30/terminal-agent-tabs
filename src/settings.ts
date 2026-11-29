@@ -158,7 +158,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 				if (kind === 'none') return;
 				new Setting(configDirContainer)
 					.setName('Configuration directory')
-					.setDesc('Where this agent stores conversations. Match your wrapper configuration; this does not change the launch environment.')
+					.setDesc('Where this agent stores conversations. A non-default absolute directory also applies at launch. A wrapper that sets its own directory takes precedence.')
 					.addText((text) => text
 						.setPlaceholder(kind === 'claude' ? '~/.claude' : '~/.codex')
 						.setValue(profile.configDir ?? '')

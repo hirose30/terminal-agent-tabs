@@ -34,3 +34,14 @@ export function claudeTranscriptPath(profile: CliProfile, realCwd: string, sessi
 export function codexSessionsRoot(profile: CliProfile, homeDir: string): string {
 	return path.join(resolveConfigDir(profile, 'codex', homeDir), 'sessions');
 }
+
+/** Override the launch account only for an explicit, absolute, non-default directory. */
+export function agentConfigEnv(profile: CliProfile, homeDir: string): Record<string, string> {
+	const kind = resolveAgentKind(profile);
+	if (kind === 'none' || !profile.configDir?.trim()) return {};
+	const configDir = resolveConfigDir(profile, kind, homeDir);
+	if (!path.isAbsolute(configDir)) return {};
+	const defaultDir = path.join(homeDir, kind === 'claude' ? '.claude' : '.codex');
+	if (path.resolve(configDir) === path.resolve(defaultDir)) return {};
+	return { [kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: configDir };
+}

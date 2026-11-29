@@ -8,7 +8,7 @@ import { FileSystemAdapter } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot } from './AgentProfile';
+import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv } from './AgentProfile';
 import { CodexSessionCapture } from './CodexSessionCapture';
 import { countBlockedSessions, nextAgentActivity } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
@@ -195,7 +195,7 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(sessionId: string): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string, profile: CliProfile): NodeJS.ProcessEnv {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
@@ -203,8 +203,15 @@ export class SessionManager {
 		if (removed.length > 0 && this.isDebugEnabled()) {
 			console.debug('[TerminalAgentTabs] Not passing inherited env to session:', removed.join(', '));
 		}
+		const configEnv = agentConfigEnv(profile, os.homedir());
+		if (this.isDebugEnabled()) {
+			for (const [name, value] of Object.entries(configEnv)) {
+				console.debug('[TerminalAgentTabs] Setting agent configuration env:', name, value);
+			}
+		}
 		const env: NodeJS.ProcessEnv = {
 			...inherited,
+			...configEnv,
 			PATH: this.buildPathEnv(envPath),
 			TERM: 'xterm-256color',
 			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR,
@@ -590,7 +597,7 @@ export class SessionManager {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv(sessionId)
+				env: this.getSpawnEnv(sessionId, profile)
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {
