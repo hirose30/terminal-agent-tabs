@@ -39,3 +39,25 @@ describe('migrateCliProfiles — resumeStrategy preservation', () => {
 		expect(profiles.find((p) => p.id === 'codex')?.resumeStrategy).toBeUndefined();
 	});
 });
+
+
+describe('migrateCliProfiles — agent metadata', () => {
+	for (const format of ['array', 'object']) {
+		const migrate = (fields: Record<string, unknown>) => migrateCliProfiles({
+			cliProfiles: format === 'array' ? [{ id: 'custom', ...fields }] : { custom: fields }
+		}).find((p) => p.id === 'custom');
+
+		it.each(['auto', 'claude', 'codex', 'none'])(`preserves valid fields in ${format}: %s`, (agentKind) => {
+			expect(migrate({ agentKind, configDir: ' ~/.custom ', resumeStrategy: 'none' }))
+				.toMatchObject({ agentKind, configDir: '~/.custom', resumeStrategy: 'none' });
+		});
+
+		it.each([undefined, null, 123, {}, 'bogus'])(`discards invalid kind in ${format}: %s`, (agentKind) => {
+			expect(migrate({ agentKind })?.agentKind).toBeUndefined();
+		});
+
+		it.each([undefined, null, 123, {}, '', '  '])(`discards invalid directory in ${format}: %s`, (configDir) => {
+			expect(migrate({ configDir })?.configDir).toBeUndefined();
+		});
+	}
+});

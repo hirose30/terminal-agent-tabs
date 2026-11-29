@@ -504,7 +504,7 @@ export class ClaudeSessionView extends ItemView {
 		const strategy = this.plugin.sessionManager.getResumeStrategy(config);
 		if (strategy === 'assign-id') {
 			return !!this.resumeKey
-				&& this.plugin.sessionManager.claudeTranscriptExists(this.launchCwd ?? '', this.resumeKey);
+				&& this.plugin.sessionManager.claudeTranscriptExists(this.launchCwd ?? '', this.resumeKey, config.cliId);
 		}
 		if (strategy === 'continue-latest') {
 			// Codex resumes the most recent session scoped to this cwd (best-effort).

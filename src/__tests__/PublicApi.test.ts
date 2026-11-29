@@ -482,3 +482,19 @@ describe('createPublicApi().closeSession', () => {
 		expect(() => api.closeSession(1 as unknown as string)).toThrow(/sessionId must be a string/);
 	});
 });
+
+describe('profile-specific resume validation', () => {
+	it('checks the requested alias profile when validating a Claude conversation', () => {
+		const ctx = makeContext({
+			profiles: [
+				{ id: 'claude-priv', resumeStrategy: 'assign-id', supportsResume: true },
+				{ id: 'claude-sg', resumeStrategy: 'assign-id', supportsResume: true }
+			],
+			claudeTranscriptExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
+		});
+		expect(resolveCreateSessionOptions({ cliId: 'claude-priv', startMode: 'resume', resumeId: 'private-id' }, ctx).resumeKey)
+			.toBe('private-id');
+		expect(() => resolveCreateSessionOptions({ cliId: 'claude-sg', startMode: 'resume', resumeId: 'private-id' }, ctx))
+			.toThrow('no conversation');
+	});
+});

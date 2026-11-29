@@ -36,6 +36,8 @@ export type SessionListDensity = 'compact' | 'normal';
  */
 export type ResumeStrategy = 'assign-id' | 'continue-latest' | 'none';
 
+export type AgentKind = 'auto' | 'claude' | 'codex' | 'none';
+
 export interface CliProfile {
 	id: string;
 	displayName: string;
@@ -44,6 +46,8 @@ export interface CliProfile {
 	supportsResume: boolean;
 	resumeArgs: string[];
 	resumeStrategy?: ResumeStrategy;
+	agentKind?: AgentKind;
+	configDir?: string;
 }
 
 export interface TabLaunchConfig {
