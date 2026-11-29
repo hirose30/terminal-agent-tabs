@@ -179,10 +179,10 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		refuseWhileWorking: true,
 	});
 	if (refusal) return cliError(refusal.code, refusal.message);
-	const sentAt = new Date(ctx.now()).toISOString();
 	const sent = boolFlag(params, 'noenter')
 		? ctx.api.sendInput(id, text)
 		: await ctx.api.sendMessage(id, text);
+	const sentAt = new Date(ctx.now()).toISOString();
 	if (!sent) return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
 	return cliOk({ sessionId: id, sentAt });
 }

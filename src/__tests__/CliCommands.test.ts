@@ -171,6 +171,43 @@ describe('handleNew', () => {
 });
 
 describe('handleSend', () => {
+	it.each([false, true])('ignores the send-time unblock and waits for a later reply (noenter=%s)', async (noenter) => {
+		const target = info({ agentActivity: 'blocked' });
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		const unblock = () => {
+			ctx.clock.t += 300;
+			target.agentActivity = 'idle';
+			target.agentActivityChangedAt = new Date(ctx.clock.t).toISOString();
+			return true;
+		};
+		api.mocks.sendMessage.mockImplementation(async () => {
+			await Promise.resolve();
+			return unblock();
+		});
+		api.mocks.sendInput.mockImplementation(unblock);
+		// The mocks stand in for the write that clears the blocked state.
+		const sent = parse(await handleSend(ctx, {
+			caller: 'parent', id: 'child', text: 'y', noenter: String(noenter),
+		}));
+		expect(sent).toEqual({ ok: true, sessionId: 'child', sentAt: target.agentActivityChangedAt });
+		const since = sent.sentAt as string;
+		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '0' })).settled).toBe(false);
+
+		const advance = ctx.sleep;
+		let polls = 0;
+		ctx.sleep = async (ms) => {
+			await advance(ms);
+			polls++;
+			target.agentActivity = polls === 1 ? 'working' : 'idle';
+			target.agentActivityChangedAt = new Date(ctx.clock.t).toISOString();
+		};
+		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '1000' }))).toEqual({
+			ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 2 * WAIT_POLL_MS,
+		});
+		expect(polls).toBe(2);
+	});
+
 	it('sends the unescaped text with Enter and returns sentAt', async () => {
 		const api = fakeApi([info()]);
 		const ctx = ctxOver(api);
