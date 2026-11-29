@@ -108,6 +108,11 @@ app.plugins.plugins["terminal-agent-tabs"].api
 | `listSessions()` | `() => PublicSessionInfo[]` | Snapshot of every session. Returns fresh plain objects on each call (safe to `JSON.stringify`; mutating them has no effect on the plugin). |
 | `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
 | `sendInput(sessionId, text)` | `(string, string) => boolean` | Type into a session. See [Sending input](#sending-input). |
+| `sendMessage(sessionId, text)` | `(string, string) => Promise<boolean>` | Type text, then press Enter as a separate keystroke. See [Sending input](#sending-input). |
+| `readScreen(sessionId, options?)` | `(string, { lines?: number }) => string \| null` | Text on a session's screen. See [Reading the screen](#reading-the-screen). |
+| `closeSession(sessionId)` | `(string) => boolean` | Close a session's tab. See [Closing a session](#closing-a-session). |
+
+Agents and scripts usually find the [CLI commands](#cli-commands) easier than `obsidian eval`: they wrap these members, answer with one line of JSON, and keep agents from typing into tabs they did not open.
 
 ### Calling it from a terminal
 
@@ -133,10 +138,12 @@ Example output (formatted):
     "status": "running",
     "agentActivity": "blocked",
     "agentActivityChangedAt": "2026-10-12T08:01:12.345Z",
+    "lastTurnEndedAt": "2026-10-12T07:58:40.120Z",
     "cwd": "/Users/me/vault",
     "title": "Refactor parser",
     "createdAt": "2026-10-12T07:55:00.000Z",
-    "exitCode": null
+    "exitCode": null,
+    "openedBy": null
   }
 ]
 ```
@@ -150,14 +157,16 @@ Example output (formatted):
 | `status` | `"running" \| "exited" \| "error"` | Process liveness. `error` = the CLI failed to start. A session is removed from the list once its process exits, while its tab stays open until restarted or closed. So `exited` is normally not observed. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
 | `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
+| `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop hook), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
 | `cwd` | `string` | Directory the session was launched in. This is not updated when a shell `cd`s elsewhere. |
 | `title` | `string` | Tab title, without the activity marker. |
 | `createdAt` | `string` | ISO 8601 time the session was spawned. |
 | `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. Because exited sessions leave the list, this is normally `null`. |
+| `openedBy` | `string \| null` | The `openedBy` name given to `createSession()` (the CLI commands pass `caller`). `null` for tabs the user opened and for API tabs opened without a name. Not kept across Obsidian restarts. |
 
 ### Opening a session
 
-`createSession()` opens a new tab and focuses it, the same way the "New session tab" command does. It resolves with the new session's `PublicSessionInfo` once the session has been registered. `obsidian eval` waits for the promise:
+`createSession()` opens a new tab and focuses it, the same way the "New session tab" command does, unless `background` is `true`. It resolves with the new session's `PublicSessionInfo` once the session has been registered. `obsidian eval` waits for the promise:
 
 ```sh
 obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession({cliId:"codex", cwd:"/Users/me/repo"}).then(JSON.stringify)'
@@ -170,6 +179,10 @@ obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession
 | `additionalArgs` | `string[]` | `[]` | Extra arguments appended to the CLI command line. |
 | `startMode` | `"new" \| "resume"` | `"new"` | `"new"` always starts a fresh conversation. Codex too: it does not resume just because a `cwd` is given. `"resume"` continues an earlier conversation. |
 | `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. |
+| `background` | `boolean` | `false` | Open the tab behind the active one, so the user's view and keyboard focus stay where they are. |
+| `openedBy` | `string` | — | Name of who is opening the tab, at most 128 characters. It is reported back as `openedBy` in `PublicSessionInfo`. |
+
+A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. Read long output from it with `readScreen(id, { lines })`.
 
 The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds.
 
@@ -192,7 +205,17 @@ api.sendInput(id, "Summarize the open TODOs");
 api.sendInput(id, "\r");
 ```
 
+`sendMessage(sessionId, text)` does this for you. It types `text`, waits 300 ms, presses Enter, and resolves `true`. It resolves `false` and writes nothing if the session doesn't exist or is no longer running. An empty `text` throws.
+
 Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent doesn't type into its own tab.
+
+### Reading the screen
+
+`readScreen(sessionId)` returns the plain text currently visible in the session's terminal, with trailing blank lines removed. `readScreen(sessionId, { lines: n })` returns the last `n` lines of the terminal buffer instead, scrollback included (`n` from 1 to 5000). It returns `null` if the session has no open tab.
+
+### Closing a session
+
+`closeSession(sessionId)` closes the session's tab, which ends its process, and returns `true`. The active tab stays where it is. It returns `false` if the session has no open tab.
 
 ### Identifying the current session
 
@@ -204,9 +227,51 @@ echo "$TAT_SESSION_ID"
 
 The variable is always set by TAT itself, so a value inherited from an outer tab is overwritten.
 
+### CLI commands
+
+With Obsidian's command line interface enabled (see [Calling it from a terminal](#calling-it-from-a-terminal)), TAT adds commands named `terminal-agent-tabs:<action>`. They let an agent open tabs for other agents, hand them work, wait, read the result and close the tabs. On an Obsidian version without plugin CLI commands, TAT adds none and nothing else changes.
+
+Put `vault=<name>` before the command. Placed after the command, it is ignored and the command goes to the active vault.
+
+```sh
+obsidian vault=MyVault terminal-agent-tabs:list
+```
+
+Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":false,"error":{"code":"...","message":"..."}}` on failure. The `obsidian` command exits with 0 even when a command fails, so check `ok` instead of the exit code.
+
+| Command | Flags | Result |
+|---------|-------|--------|
+| `list` | — | `apiVersion` and `sessions` (an array of [`PublicSessionInfo`](#publicsessioninfo-fields)). |
+| `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground` | `session`: the new tab. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
+| `send` | `caller=`, `id=`, `text=` (all required), `noenter`, `force` | `sessionId` and `sentAt`. Types `text` and presses Enter, like `sendMessage()`. With `noenter`, it only types. In `text`, `\n` is a newline, `\t` a tab and `\\` a backslash. |
+| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. |
+| `wait` | `id=` (required), `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
+| `close` | `caller=`, `id=` (both required), `force` | `sessionId` and `closed`. |
+
+`caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation.
+
+`wait` returns as soon as the tab's agent is not `working`. With `since`, it also requires a state change or a finished turn after that time. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
+
+A full round trip from inside a tab:
+
+```sh
+obsidian vault=MyVault terminal-agent-tabs:new caller="$TAT_SESSION_ID" profile=claude cwd=/Users/me/repo
+# {"ok":true,"session":{"sessionId":"<id>",...,"openedBy":"<your TAT_SESSION_ID>"}}
+obsidian vault=MyVault terminal-agent-tabs:send caller="$TAT_SESSION_ID" id=<id> text="Run the tests and list the failures"
+# {"ok":true,"sessionId":"<id>","sentAt":"2026-11-29T01:02:03.000Z"}
+obsidian vault=MyVault terminal-agent-tabs:wait id=<id> since=2026-11-29T01:02:03.000Z
+# {"ok":true,"sessionId":"<id>","settled":true,"agentActivity":"idle","waitedMs":41250}
+obsidian vault=MyVault terminal-agent-tabs:read id=<id> lines=200
+obsidian vault=MyVault terminal-agent-tabs:close caller="$TAT_SESSION_ID" id=<id>
+```
+
+A new agent tab takes a few seconds to start. Use `read` to check that its prompt is up before the first `send`.
+
+Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `not_accepting_input`, `activity_unknown`, and `failed` for anything else.
+
 ### Security
 
-Any code that runs inside Obsidian can use the API: other plugins, and any program running as your user that calls `obsidian eval`. Such code could already reach the plugin's internals. The API makes it easy, though: it can open a terminal and type commands into it, and those commands run with your account's permissions. Only install plugins you trust, and only turn on Obsidian's command line interface if you use it. TAT doesn't open any network port for the API.
+Any code that runs inside Obsidian can use the API: other plugins, and any program running as your user that calls `obsidian eval` or the [CLI commands](#cli-commands). Such code could already reach the plugin's internals. The API makes it easy, though: it can open a terminal and type commands into it, and those commands run with your account's permissions. Only install plugins you trust, and only turn on Obsidian's command line interface if you use it. TAT doesn't open any network port for the API.
 
 ### Stability
 
