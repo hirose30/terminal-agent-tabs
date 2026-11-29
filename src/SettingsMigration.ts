@@ -74,6 +74,16 @@ function parseResumeStrategy(value: unknown): ResumeStrategy | undefined {
 	return value === 'assign-id' || value === 'continue-latest' || value === 'none' ? value : undefined;
 }
 
+/** Keep only supported profile metadata in both persisted formats. */
+function parseAgentFields(obj: Record<string, unknown>): Pick<CliProfile, 'agentKind' | 'configDir'> {
+	const kind = obj.agentKind;
+	const configDir = typeof obj.configDir === 'string' ? obj.configDir.trim() : '';
+	return {
+		...(kind === 'auto' || kind === 'claude' || kind === 'codex' || kind === 'none' ? { agentKind: kind } : {}),
+		...(configDir ? { configDir } : {})
+	};
+}
+
 function migrateFromArray(raw: unknown[], loaded: LegacySettingsShape): CliProfile[] | null {
 	const normalized = raw
 		.map((entry, index): CliProfile | null => {
@@ -97,7 +107,8 @@ function migrateFromArray(raw: unknown[], loaded: LegacySettingsShape): CliProfi
 				defaultArgs: parseStringArray(obj.defaultArgs),
 				supportsResume: Boolean(obj.supportsResume),
 				resumeArgs: parseStringArray(obj.resumeArgs),
-				...(resumeStrategy ? { resumeStrategy } : {})
+				...(resumeStrategy ? { resumeStrategy } : {}),
+				...parseAgentFields(obj)
 			};
 		})
 		.filter((v): v is CliProfile => !!v);
@@ -151,7 +162,8 @@ function migrateFromObject(raw: Record<string, unknown>, loaded: LegacySettingsS
 			defaultArgs: parseStringArray(profile.defaultArgs),
 			supportsResume: Boolean(profile.supportsResume),
 			resumeArgs: parseStringArray(profile.resumeArgs),
-			...(parseResumeStrategy(profile.resumeStrategy) ? { resumeStrategy: parseResumeStrategy(profile.resumeStrategy) } : {})
+			...(parseResumeStrategy(profile.resumeStrategy) ? { resumeStrategy: parseResumeStrategy(profile.resumeStrategy) } : {}),
+			...parseAgentFields(profile)
 		});
 	}
 	if (converted.length > 0) {

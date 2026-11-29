@@ -19,6 +19,7 @@ interface CachedMeta {
 
 interface CodexSessionCaptureOptions {
 	homeDir?: string;
+	sessionsDir?: string;
 	now?: () => number;
 	candidateLimit?: number;
 	maxMetaBytes?: number;
@@ -31,7 +32,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const STAT_SKEW_MS = 2000;
 
 export class CodexSessionCapture {
-	private readonly homeDir: string;
+	private readonly sessionsDir: string;
 	private readonly now: () => number;
 	private readonly candidateLimit: number;
 	private readonly maxMetaBytes: number;
@@ -39,7 +40,7 @@ export class CodexSessionCapture {
 	private readonly metaCache: Map<string, CachedMeta> = new Map();
 
 	constructor(options: CodexSessionCaptureOptions = {}) {
-		this.homeDir = options.homeDir ?? os.homedir();
+		this.sessionsDir = options.sessionsDir ?? path.join(options.homeDir ?? os.homedir(), '.codex', 'sessions');
 		this.now = options.now ?? (() => Date.now());
 		this.candidateLimit = options.candidateLimit ?? DEFAULT_CANDIDATE_LIMIT;
 		this.maxMetaBytes = options.maxMetaBytes ?? DEFAULT_MAX_META_BYTES;
@@ -70,7 +71,7 @@ export class CodexSessionCapture {
 	}
 
 	private sessionsRoot(): string {
-		return path.join(this.homeDir, '.codex', 'sessions');
+		return this.sessionsDir;
 	}
 
 	private findCandidateRollouts(realCwd: string, sinceMs: number): CodexSessionMeta[] {

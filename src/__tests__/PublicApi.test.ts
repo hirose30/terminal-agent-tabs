@@ -361,3 +361,20 @@ describe('createPublicApi().sendInput', () => {
 		expect(() => api.sendInput('sess-1', undefined as unknown as string)).toThrow(/must be strings/);
 	});
 });
+
+
+describe('profile-specific resume validation', () => {
+	it('checks the requested alias profile when validating a Claude conversation', () => {
+		const ctx = makeContext({
+			profiles: [
+				{ id: 'claude-priv', resumeStrategy: 'assign-id', supportsResume: true },
+				{ id: 'claude-sg', resumeStrategy: 'assign-id', supportsResume: true }
+			],
+			claudeTranscriptExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
+		});
+		expect(resolveCreateSessionOptions({ cliId: 'claude-priv', startMode: 'resume', resumeId: 'private-id' }, ctx).resumeKey)
+			.toBe('private-id');
+		expect(() => resolveCreateSessionOptions({ cliId: 'claude-sg', startMode: 'resume', resumeId: 'private-id' }, ctx))
+			.toThrow('no conversation');
+	});
+});

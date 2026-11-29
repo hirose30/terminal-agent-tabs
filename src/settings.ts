@@ -1,3 +1,5 @@
+import { resolveAgentKind } from './AgentProfile';
+import type { AgentKind } from './types';
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { CliProfile, SessionListDensity } from './types';
@@ -130,8 +132,42 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 					.setValue(profile.executablePath)
 					.onChange(async (value) => {
 						profile.executablePath = value.trim() || profile.id;
+						renderConfigDir();
 						await this.plugin.saveSettings();
 					}));
+
+			new Setting(containerEl)
+				.setName('Agent kind')
+				.setDesc('Controls conversation resume, Claude hooks, and screen detection. Choose a kind for wrapper commands.')
+				.addDropdown((dropdown) => dropdown
+					.addOption('auto', 'Auto detect')
+					.addOption('claude', 'Claude')
+					.addOption('codex', 'Codex')
+					.addOption('none', 'Neither')
+					.setValue(profile.agentKind ?? 'auto')
+					.onChange(async (value) => {
+						profile.agentKind = value as AgentKind;
+						renderConfigDir();
+						await this.plugin.saveSettings();
+					}));
+
+			const configDirContainer = containerEl.createDiv();
+			const renderConfigDir = () => {
+				configDirContainer.empty();
+				const kind = resolveAgentKind(profile);
+				if (kind === 'none') return;
+				new Setting(configDirContainer)
+					.setName('Configuration directory')
+					.setDesc('Where this agent stores conversations. Match your wrapper configuration; this does not change the launch environment.')
+					.addText((text) => text
+						.setPlaceholder(kind === 'claude' ? '~/.claude' : '~/.codex')
+						.setValue(profile.configDir ?? '')
+						.onChange(async (value) => {
+							profile.configDir = value.trim() || undefined;
+							await this.plugin.saveSettings();
+						}));
+			};
+			renderConfigDir();
 
 			new Setting(containerEl)
 				.setName('Default args')

@@ -100,7 +100,7 @@ export interface CreateSessionContext {
 	profiles: CreateSessionProfileInfo[];
 	isAbsolutePath(p: string): boolean;
 	directoryExists(p: string): boolean;
-	claudeTranscriptExists(cwd: string, sessionId: string): boolean;
+	claudeTranscriptExists(cwd: string, sessionId: string, cliId: string): boolean;
 }
 
 /** Validated createSession request, ready to hand to the tab-opening code. */
@@ -180,7 +180,7 @@ export function resolveCreateSessionOptions(raw: unknown, ctx: CreateSessionCont
 		if (!isSafeResumeKey(resumeId)) {
 			throw new Error('createSession: resumeId contains unsupported characters');
 		}
-		if (!ctx.claudeTranscriptExists(cwd, resumeId)) {
+		if (!ctx.claudeTranscriptExists(cwd, resumeId, cliId)) {
 			throw new Error(`createSession: no conversation ${resumeId} found for cwd ${cwd}`);
 		}
 		resolved.resumeKey = resumeId;
