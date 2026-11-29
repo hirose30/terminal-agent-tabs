@@ -46,6 +46,24 @@ function writeRollout(home: string, id: string, cwd: string, timestampMs: number
 }
 
 describe('CodexSessionCapture', () => {
+	it('isolates baseline and capture in the specified sessions directory', () => {
+		const home = makeHome();
+		const privateHome = makeHome();
+		const sinceMs = new Date(2026, 0, 2, 10, 0, 0).getTime();
+		writeRollout(home, 'default-only', home, sinceMs + 100);
+		writeRollout(privateHome, 'private-existing', home, sinceMs + 100);
+		const capture = new CodexSessionCapture({
+			homeDir: home,
+			sessionsDir: path.join(privateHome, '.codex', 'sessions'),
+			now: () => sinceMs + 300
+		});
+		const cwd = capture.resolveRealCwd(home);
+		const baseline = capture.snapshotRolloutIds(cwd, sinceMs);
+		expect([...baseline]).toEqual(['private-existing']);
+		writeRollout(privateHome, 'private-new', home, sinceMs + 200);
+		expect(capture.findNewRolloutId(cwd, sinceMs, baseline, new Set())).toBe('private-new');
+	});
+
 	it('ignores rollout ids present in the pre-spawn baseline', () => {
 		const home = makeHome();
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'tat-cwd-'));

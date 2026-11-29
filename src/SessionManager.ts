@@ -8,6 +8,7 @@ import { FileSystemAdapter } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
+import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv } from './AgentProfile';
 import { CodexSessionCapture } from './CodexSessionCapture';
 import { countBlockedSessions, nextAgentActivity } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
@@ -49,7 +50,6 @@ export class SessionManager {
 	private vaultPath: string;
 	private pluginDir: string;
 	private changeListeners: Set<SessionChangeCallback> = new Set();
-	private codexCapture: CodexSessionCapture;
 	private codexSessionClaims: Map<string, string> = new Map();
 	private droppedSessionMetadata: Map<string, { codexSessionId: string; expiresAt: number }> = new Map();
 
@@ -58,11 +58,6 @@ export class SessionManager {
 		const adapter = this.plugin.app.vault.adapter;
 		this.vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : '';
 		this.pluginDir = this.resolvePluginDir();
-		this.codexCapture = new CodexSessionCapture({
-			debug: (message, error) => {
-				if (this.isDebugEnabled()) console.debug(message, error);
-			}
-		});
 		this.writeShellIntegration();
 	}
 
@@ -200,7 +195,7 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(sessionId: string): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string, profile: CliProfile): NodeJS.ProcessEnv {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
@@ -208,8 +203,15 @@ export class SessionManager {
 		if (removed.length > 0 && this.isDebugEnabled()) {
 			console.debug('[TerminalAgentTabs] Not passing inherited env to session:', removed.join(', '));
 		}
+		const configEnv = agentConfigEnv(profile, os.homedir());
+		if (this.isDebugEnabled()) {
+			for (const [name, value] of Object.entries(configEnv)) {
+				console.debug('[TerminalAgentTabs] Setting agent configuration env:', name, value);
+			}
+		}
 		const env: NodeJS.ProcessEnv = {
 			...inherited,
+			...configEnv,
 			PATH: this.buildPathEnv(envPath),
 			TERM: 'xterm-256color',
 			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR,
@@ -318,13 +320,7 @@ export class SessionManager {
 		const session = this.sessions.get(sessionId);
 		if (!session) return 'generic';
 		const profile = this.resolveCliProfile(session.cliId);
-		const executable = profile.executablePath.toLowerCase().replace(/\\/g, '/');
-		return profile.id === 'codex'
-			|| executable === 'codex'
-			|| executable.endsWith('/codex')
-			|| executable.endsWith('/codex.exe')
-			? 'codex'
-			: 'generic';
+		return resolveAgentKind(profile) === 'codex' ? 'codex' : 'generic';
 	}
 
 	private resolveCliProfile(cliId: string): CliProfile {
@@ -337,15 +333,11 @@ export class SessionManager {
 
 	/**
 	 * Resolve a profile's Tier1 resume strategy. Explicit `resumeStrategy` wins;
-	 * otherwise infer from the executable so existing claude/codex profiles work
+	 * otherwise use the resolved agent kind so existing claude/codex profiles work
 	 * without reconfiguration. Everything else → 'none'.
 	 */
 	private resolveResumeStrategy(profile: CliProfile): ResumeStrategy {
-		if (profile.resumeStrategy) return profile.resumeStrategy;
-		const exe = profile.executablePath.toLowerCase();
-		if (exe === 'claude' || exe.endsWith('/claude') || profile.id === 'claude') return 'assign-id';
-		if (exe === 'codex' || exe.endsWith('/codex') || profile.id === 'codex') return 'continue-latest';
-		return 'none';
+		return resolveResumeStrategy(profile);
 	}
 
 	getResumeStrategy(launchConfig: TabLaunchConfig): ResumeStrategy {
@@ -354,16 +346,15 @@ export class SessionManager {
 
 	/**
 	 * Whether a Claude transcript exists for (cwd, sessionId), used to decide if an
-	 * `assign-id` tab can be resumed. Read-only check against ~/.claude/projects.
+	 * `assign-id` tab can be resumed. Read-only check against the profile’s projects directory.
 	 * Claude encodes the cwd by realpath-ing it and replacing '/' and '.' with '-'.
 	 */
-	claudeTranscriptExists(cwd: string, sessionId: string): boolean {
+	claudeTranscriptExists(cwd: string, sessionId: string, cliId: string): boolean {
 		if (!cwd || !sessionId) return false;
 		try {
 			let real = cwd;
 			try { real = fs.realpathSync(cwd); } catch { /* fall back to the raw path */ }
-			const encoded = real.replace(/[/.]/g, '-');
-			const transcript = path.join(os.homedir(), '.claude', 'projects', encoded, `${sessionId}.jsonl`);
+			const transcript = claudeTranscriptPath(this.resolveCliProfile(cliId), real, sessionId, os.homedir());
 			return fs.existsSync(transcript);
 		} catch {
 			return false;
@@ -372,25 +363,26 @@ export class SessionManager {
 
 	/**
 	 * Tier1 (Codex) B3 fix. Codex picks its own session id, so after launching a codex tab we
-	 * watch ~/.codex/sessions for the rollout this spawn created (cwd match, created at/after
+	 * watch the profile’s sessions directory for the rollout this spawn created (cwd match, created at/after
 	 * the spawn time) and record its id on the session. getState() then persists it so restore
 	 * can `codex resume <id>` instead of `--last`. Best-effort: any failure leaves the prior id
 	 * intact and restore falls back to `--last` (no regression). Re-runs on resume too, so a
 	 * fork-on-resume id is picked up; an append-on-resume keeps the existing id.
 	 */
 	private async captureCodexSessionId(
+		capture: CodexSessionCapture,
 		session: Session,
 		cwd: string,
 		sinceMs: number,
 		baselineIds: ReadonlySet<string>,
 		onCaptured?: (codexSessionId: string) => void
 	): Promise<void> {
-		const realCwd = this.codexCapture.resolveRealCwd(cwd);
+		const realCwd = capture.resolveRealCwd(cwd);
 		const deadlineMs = Date.now() + 15000;
 		while (Date.now() < deadlineMs) {
 			// Stop if the tab/session went away (closed before the rollout appeared).
 			if (this.sessions.get(session.sessionId) !== session) return;
-			const id = this.codexCapture.findNewRolloutId(
+			const id = capture.findNewRolloutId(
 				realCwd,
 				sinceMs,
 				baselineIds,
@@ -492,11 +484,10 @@ export class SessionManager {
 
 	/**
 	 * Check if a CLI profile supports Claude Code's --settings hook injection.
-	 * Returns true for profiles whose executable looks like Claude Code.
+	 * Returns true for profiles whose resolved agent kind is Claude Code.
 	 */
 	private supportsClaudeHooks(profile: CliProfile): boolean {
-		const exe = profile.executablePath.toLowerCase();
-		return exe === 'claude' || exe.endsWith('/claude') || profile.id === 'claude';
+		return resolveAgentKind(profile) === 'claude';
 	}
 
 	/**
@@ -568,10 +559,16 @@ export class SessionManager {
 		}
 		const profile = this.resolveCliProfile(resolvedLaunchConfig.cliId);
 		const captureCodexSession = this.resolveResumeStrategy(profile) === 'continue-latest';
+		const capture = new CodexSessionCapture({
+			sessionsDir: codexSessionsRoot(profile, os.homedir()),
+			debug: (message, error) => {
+				if (this.isDebugEnabled()) console.debug(message, error);
+			}
+		});
 		const codexCaptureStartMs = Date.now();
 		const codexBaselineIds = captureCodexSession
-			? this.codexCapture.snapshotRolloutIds(
-				this.codexCapture.resolveRealCwd(launchCwd),
+			? capture.snapshotRolloutIds(
+				capture.resolveRealCwd(launchCwd),
 				codexCaptureStartMs - 2000
 			)
 			: new Set<string>();
@@ -600,7 +597,7 @@ export class SessionManager {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv(sessionId)
+				env: this.getSpawnEnv(sessionId, profile)
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {
@@ -662,6 +659,7 @@ export class SessionManager {
 		// just created and store it on the session for restore-by-id. Best-effort, async.
 		if (captureCodexSession) {
 			void this.captureCodexSessionId(
+				capture,
 				session,
 				launchCwd,
 				codexCaptureStartMs,

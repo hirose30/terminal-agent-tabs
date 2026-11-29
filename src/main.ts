@@ -567,7 +567,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 					return false;
 				}
 			},
-			claudeTranscriptExists: (cwd, id) => manager.claudeTranscriptExists(cwd, id)
+			claudeTranscriptExists: (cwd, id, cliId) => manager.claudeTranscriptExists(cwd, id, cliId)
 		};
 	}
 
