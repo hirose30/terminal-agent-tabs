@@ -216,3 +216,46 @@ describe('OscParser', () => {
 		});
 	});
 });
+
+describe('per-agent recorded title activity', () => {
+	const plain = ['work', 'Reply with ok | work', 'Run sleep 15 | work', 'Create outside.txt file | work'];
+	const approvals = ['[ . ] Action Required | Create outside.txt file | work', '[ ! ] Action Required | Create outside.txt file | work'];
+	for (const kind of ['codex', 'claude', 'none', 'generic'] as const) {
+		for (const glyph of '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏') {
+			it(`${kind}: spinner ${glyph} means working`, () => {
+				expect(parseTitleActivity(`${glyph} Run sleep 15 | work`, kind)).toEqual({
+					state: 'working', cleanTitle: 'Run sleep 15 | work'
+				});
+			});
+		}
+		for (const title of [...plain, ...approvals]) {
+			it(`${kind}: ${title}`, () => {
+				const blocked = approvals.includes(title);
+				expect(parseTitleActivity(title, kind)).toEqual({
+					state: kind === 'codex' ? (blocked ? 'blocked' : 'idle') : null,
+					cleanTitle: kind === 'codex' && blocked ? 'Create outside.txt file | work' : title
+				});
+			});
+		}
+		it(`${kind}: empty title gives no signal`, () => {
+			expect(parseTitleActivity('', kind)).toEqual({ state: null, cleanTitle: '' });
+		});
+		it(`${kind}: Claude idle marker keeps its original semantics`, () => {
+			expect(parseTitleActivity('✳ Claude Code', kind)).toEqual({
+				state: 'idle', cleanTitle: kind === 'codex' ? '✳ Claude Code' : 'Claude Code'
+			});
+		});
+	}
+	it.each(['[.] Action Required', '[!] Action Required | work'])('accepts optional bracket spaces: %s', title => {
+		expect(parseTitleActivity(title, 'codex')).toEqual({
+			state: 'blocked', cleanTitle: title.endsWith('work') ? 'work' : ''
+		});
+	});
+	it.each([
+		'[ ? ] Action Required | work', '[ !! ] Action Required | work',
+		'[ . ] Action Requiredness | work', '[ . ] action required | work',
+		'prefix [ . ] Action Required | work', '[ . ] Action Required extra | work'
+	])('does not accept a lookalike approval prefix: %s', title => {
+		expect(parseTitleActivity(title, 'codex')).toEqual({ state: 'idle', cleanTitle: title });
+	});
+});

@@ -209,3 +209,20 @@ describe('preToolUseActivityEvent', () => {
 		expect(preToolUseActivityEvent(undefined)).toBeNull();
 	});
 });
+
+describe('Codex title transitions', () => {
+	for (const from of ['unknown', 'idle', 'working', 'blocked'] as const) {
+		it(`Action Required sets blocked from ${from}`, () => {
+			expect(nextAgentActivity(from, 'osc-blocked')).toBe('blocked');
+		});
+		it(`plain title sets idle from ${from}`, () => {
+			expect(nextAgentActivity(from, 'osc-codex-idle')).toBe('idle');
+		});
+	}
+	it('clears approval on a plain title without requiring user input or a hook', () => {
+		const blocked = nextAgentActivity('working', 'osc-blocked');
+		expect(nextAgentActivity(blocked, 'osc-idle')).toBe('blocked');
+		expect(nextAgentActivity(blocked, 'osc-codex-idle')).toBe('idle');
+		expect(nextAgentActivity(blocked, 'osc-working')).toBe('working');
+	});
+});

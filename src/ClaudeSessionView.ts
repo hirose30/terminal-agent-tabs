@@ -649,11 +649,14 @@ export class ClaudeSessionView extends ItemView {
 		// Titles reach here from both xterm's onTitleChange and the OscParser
 		// path; peel the activity prefix off in one place so tab/header text
 		// stays clean and the state lands on the session either way.
-		const { state, cleanTitle } = parseTitleActivity(title);
+		const kind = this.plugin.sessionManager.getOutputDetectionProfile(this.sessionId);
+		const { state, cleanTitle } = parseTitleActivity(title, kind);
 		if (state) {
 			this.plugin.sessionManager.updateSessionActivity(
 				this.sessionId,
-				state === 'working' ? 'osc-working' : 'osc-idle'
+				state === 'working' ? 'osc-working'
+					: state === 'blocked' ? 'osc-blocked'
+						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle'
 			);
 		}
 		const nextHeaderText = cleanTitle || this.headerText || 'Coding Session';

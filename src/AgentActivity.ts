@@ -13,6 +13,10 @@ export type AgentActivityEvent =
 	| 'osc-working'
 	/** OSC title with a U+2733 prefix (agent is waiting). */
 	| 'osc-idle'
+	/** Codex Action Required title: an approval is waiting for an answer. */
+	| 'osc-blocked'
+	/** Codex plain title: turn ended or approval cleared, including blocked. */
+	| 'osc-codex-idle'
 	/** Notification hook: the agent is waiting for the user's answer. */
 	| 'hook-blocked'
 	/** Strict visible-screen rule: a hook-less CLI is waiting for an answer. */
@@ -29,7 +33,8 @@ export type AgentActivityEvent =
  *
  * - 'osc-working' wins unconditionally: a running spinner is definitive
  *   evidence the user already answered, so it also clears 'blocked'.
- * - 'hook-stop' ends the turn: idle, clearing 'blocked' too.
+ * - 'hook-stop' and 'osc-codex-idle' set idle, clearing 'blocked' too.
+ * - 'osc-blocked' sets blocked regardless of the previous state.
  * - 'osc-idle' must NOT demote 'blocked': while a permission prompt is on
  *   screen the title carries the same U+2733 prefix as plain idle (measured
  *   in issue #28), and title re-emissions (e.g. summary updates) would
@@ -48,11 +53,13 @@ export function nextAgentActivity(
 	switch (event) {
 		case 'osc-working':
 			return 'working';
+		case 'osc-blocked':
 		case 'hook-blocked':
 		case 'screen-blocked':
 			return 'blocked';
 		case 'screen-unblocked':
 			return current === 'blocked' ? 'unknown' : current;
+		case 'osc-codex-idle':
 		case 'hook-stop':
 			return 'idle';
 		case 'osc-idle':

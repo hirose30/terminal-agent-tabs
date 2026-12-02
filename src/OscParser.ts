@@ -13,7 +13,7 @@
 import type { AgentActivityState } from './types';
 
 export interface TitleActivity {
-	/** Activity encoded in the title prefix, or null when no prefix was recognized. */
+	/** Activity encoded in the title, or null when the title gives no signal. */
 	state: Exclude<AgentActivityState, 'unknown'> | null;
 	/** Title with the activity prefix and following whitespace removed. */
 	cleanTitle: string;
@@ -21,6 +21,8 @@ export interface TitleActivity {
 
 /**
  * Extract the agent activity encoded in an OSC window title.
+ * Codex uses Action Required for blocked and any other non-empty title for idle.
+ * Claude and generic profiles retain the prefix-only behavior below.
  *
  * Claude Code prefixes its titles with a spinner glyph while a turn is in
  * progress and with U+2733 when waiting (idle or showing a prompt):
@@ -29,10 +31,18 @@ export interface TitleActivity {
  * - anything else -> state null, title returned as-is (other CLIs set plain
  *   titles; those must not flip the state)
  */
-export function parseTitleActivity(title: string): TitleActivity {
+export function parseTitleActivity(title: string, kind: 'claude' | 'codex' | 'none' | 'generic' = 'generic'): TitleActivity {
 	const working = title.match(/^[\u2800-\u28FF]\s+(.*)$/);
 	if (working) {
 		return { state: 'working', cleanTitle: working[1] };
+	}
+	if (kind === 'codex') {
+		// Measured on codex-cli 0.172.0: approval titles alternate these markers.
+		const blocked = title.match(/^\[ *[.!] *\] Action Required(?: \| (.*))?$/);
+		if (blocked) {
+			return { state: 'blocked', cleanTitle: blocked[1] ?? '' };
+		}
+		return { state: title.length > 0 ? 'idle' : null, cleanTitle: title };
 	}
 	const idle = title.match(/^\u2733\uFE0F?\s+(.*)$/);
 	if (idle) {

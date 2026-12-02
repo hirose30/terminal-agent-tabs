@@ -11,6 +11,7 @@ An Obsidian plugin that lets you run multiple agent CLI sessions (Claude Code, C
 - **Session Sidebar**: Overview of all sessions with status, notifications, and quick navigation
 - **Per-Tab Font Size**: Adjust font size independently for each tab (Ctrl/Cmd +/-)
 - **Send Selection**: Send selected text from your notes to the active session
+- **Agent activity**: Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications.
 - **Dynamic Titles**: Tab titles auto-update based on terminal output (OSC sequences)
 - **Session Resume**: Resume previous sessions from termination screen or tab menu
 - **Split Views**: Split session tabs horizontally or vertically
@@ -70,7 +71,7 @@ The Python helper scripts that drive the PTY are bundled inside `main.js` and ex
 ### CLI Profiles
 Configure one or more CLI profiles with custom executable paths, default arguments, and resume support.
 
-- **Agent kind**: Auto detect (the default), Claude, Codex, or Neither. The kind selects conversation resume behavior, Claude hook injection, and Codex screen detection. For wrapper commands such as `claude-priv`, `claude-sg`, or `codex-priv`, explicitly choose Claude or Codex. Existing profiles stay on automatic detection; an explicit `resumeStrategy` in saved settings still takes precedence for resume behavior.
+- **Agent kind**: Auto detect (the default), Claude, Codex, or Neither. The kind selects conversation resume behavior, Claude hook injection, and Codex title activity and screen detection. For wrapper commands such as `claude-priv`, `claude-sg`, or `codex-priv`, explicitly choose Claude or Codex. Existing profiles stay on automatic detection; an explicit `resumeStrategy` in saved settings still takes precedence for resume behavior.
 - **Configuration directory**: Shown for Claude and Codex, including automatically detected profiles. Leave blank for `~/.claude` or `~/.codex`, or enter the directory used by your wrapper (for example, `~/.claude-private`, `~/.claude-sg`, or `~/.codex-private`). A leading `~/` expands to your home directory. TAT looks under `projects` for Claude transcripts and `sessions` for Codex recordings. When set to an absolute, non-default directory after expansion, this also sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at launch, so a plain `claude` or `codex` uses that directory. Empty fields, default paths (including a trailing slash), and relative paths do not override the inherited environment. A wrapper that sets its own directory takes precedence; match this field to the wrapper so conversation lookup uses the same location.
 
 Relative executable names (e.g. `claude`) are resolved through your login shell (`$SHELL -l -i`), so binaries installed via Homebrew, nvm, asdf, mise, npm-global, etc. are reachable even when Obsidian is launched from the macOS dock. If you prefer to skip shell resolution, enter an absolute path instead.
