@@ -71,8 +71,8 @@ export function stringFlag(params: CliData, name: string, required: true): strin
 export function stringFlag(params: CliData, name: string, required?: false): string | undefined;
 export function stringFlag(params: CliData, name: string, required = false): string | undefined {
 	const raw = params[name];
-	// A bare flag arrives as the string 'true'; for value flags that means "no value given".
-	const value = raw === undefined || raw === 'true' ? undefined : raw.trim();
+	// Text is literal payload. Other value flags treat a bare flag ('true') as missing.
+	const value = name === 'text' ? raw : raw === undefined || raw === 'true' ? undefined : raw.trim();
 	if (value === undefined || value === '') {
 		if (required) throw new CliInputError('missing_flag', `${name}=<value> is required`);
 		return undefined;
@@ -170,15 +170,58 @@ export async function handleNew(ctx: CliContext, params: CliData): Promise<strin
 	return cliOk({ session });
 }
 
+const KEY_INPUT = new Map<string, string>([
+	['enter', '\r'], ['esc', '\x1b'], ['tab', '\t'], ['shift-tab', '\x1b[Z'],
+	['backspace', '\x7f'], ['space', ' '], ['up', '\x1b[A'], ['down', '\x1b[B'],
+	['left', '\x1b[D'], ['right', '\x1b[C'], ['ctrl-c', '\x03'],
+]);
+for (const digit of '0123456789') KEY_INPUT.set(digit, digit);
+
+function parseKeys(raw: string) {
+	const names = raw.split(',');
+	if (names.length > 32) throw new CliInputError('bad_flag', 'send accepts at most 32 keys');
+	return names.map((part) => {
+		const lower = part.trim().toLowerCase();
+		const name = lower === 'escape' ? 'esc' : lower;
+		const input = KEY_INPUT.get(name);
+		if (!input) {
+			throw new CliInputError('bad_flag', 'unknown key, use one of ' + [...KEY_INPUT.keys(), 'escape'].join(', '));
+		}
+		return { name, input };
+	});
+}
+
+async function sendKeys(ctx: CliContext, id: string, keys: ReturnType<typeof parseKeys>): Promise<string> {
+	const sentAt = new Date(ctx.now()).toISOString();
+	for (const [index, key] of keys.entries()) {
+		if (index > 0) await ctx.sleep(80);
+		if (!ctx.api.sendInput(id, key.input)) {
+			return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
+		}
+	}
+	return cliOk({ sessionId: id, sentAt, keys: keys.map((key) => key.name) });
+}
+
+function sendPayload(params: CliData) {
+	if (params.text !== undefined && params.key !== undefined) {
+		throw new CliInputError('bad_flag', 'use text or key, not both');
+	}
+	if (params.key !== undefined) return { keys: parseKeys(params.key) };
+	const text = stringFlag(params, 'text');
+	if (!text) throw new CliInputError('missing_flag', 'text or key is required');
+	return { text: unescapeText(text) };
+}
+
 export async function handleSend(ctx: CliContext, params: CliData): Promise<string> {
 	const caller = callerFlag(params);
 	const id = stringFlag(params, 'id', true);
-	const text = unescapeText(stringFlag(params, 'text', true));
+	const { keys, text } = sendPayload(params);
 	const refusal = checkControl(caller, findSession(ctx.api, id), {
 		force: boolFlag(params, 'force'),
 		refuseWhileWorking: true,
 	});
 	if (refusal) return cliError(refusal.code, refusal.message);
+	if (keys) return sendKeys(ctx, id, keys);
 	const sent = boolFlag(params, 'noenter')
 		? ctx.api.sendInput(id, text)
 		: await ctx.api.sendMessage(id, text);
@@ -234,12 +277,12 @@ export function handleClose(ctx: CliContext, params: CliData): string {
 	return cliOk({ sessionId: id, closed: true });
 }
 
+// Validate required flags in TAT so Obsidian cannot replace JSON errors with usage text.
 const CALLER_FLAG = {
 	value: '<name>',
-	description: 'Who is calling: your TAT_SESSION_ID inside a tab, otherwise a name such as grok',
-	required: true,
+	description: 'Caller (required): your TAT_SESSION_ID inside a tab, otherwise a name such as grok',
 };
-const ID_FLAG = { value: '<sessionId>', description: 'Target tab (sessionId from list)', required: true };
+const ID_FLAG = { value: '<sessionId>', description: 'Target tab (required), using the sessionId from list' };
 
 export const CLI_COMMANDS: CliCommandSpec[] = [
 	{
@@ -261,11 +304,12 @@ export const CLI_COMMANDS: CliCommandSpec[] = [
 	},
 	{
 		action: 'send',
-		description: 'Type text into a tab you opened, then press Enter',
+		description: 'Send input to a tab you opened (exactly one of text or key is required)',
 		flags: {
 			caller: CALLER_FLAG,
 			id: ID_FLAG,
-			text: { value: '<text>', description: 'Text to type (\\n for newline, \\t for tab)', required: true },
+			text: { value: '<text>', description: 'Type text including whitespace, then press Enter (\\n for newline, \\t for tab)' },
+			key: { value: '<names>', description: 'Send up to 32 comma-separated keys without extra Enter (e.g. down,enter)' },
 			noenter: { description: 'Type the text without pressing Enter' },
 			force: { description: 'Allow a tab you did not open, or one that is working' },
 		},
@@ -299,6 +343,12 @@ export const CLI_COMMANDS: CliCommandSpec[] = [
 			force: { description: 'Allow a tab you did not open' },
 		},
 		handler: handleClose,
+	},
+	{
+		action: 'profiles',
+		description: 'List available profiles for new tabs',
+		flags: null,
+		handler: (ctx) => cliOk({ profiles: ctx.api.listProfiles() }),
 	},
 ];
 

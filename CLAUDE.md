@@ -78,8 +78,9 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers) |
 | `HookEventMonitor.ts` | `classifyHookEvent()` — event classification logic |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
-| `PublicApi.ts` | `listSessions()` public shape/copy semantics, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID` name |
-| `SpawnEnv.ts` | `scrubInheritedEnv()` — removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
+| `PublicApi.ts` | `listSessions()` public shape/copy semantics, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `CliCommands.ts` | `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response |
+| `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
 

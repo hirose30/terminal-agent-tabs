@@ -120,6 +120,7 @@ app.plugins.plugins["terminal-agent-tabs"].api
 |--------|------|-------------|
 | `version` | `number` | API version. Currently `1`. |
 | `listSessions()` | `() => PublicSessionInfo[]` | Snapshot of every session. Returns fresh plain objects on each call (safe to `JSON.stringify`; mutating them has no effect on the plugin). |
+| `listProfiles()` | `() => PublicProfileInfo[]` | Fresh copies of the profiles accepted by `createSession()`, including the plain shell. |
 | `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
 | `sendInput(sessionId, text)` | `(string, string) => boolean` | Type into a session. See [Sending input](#sending-input). |
 | `sendMessage(sessionId, text)` | `(string, string) => Promise<boolean>` | Type text, then press Enter as a separate keystroke. See [Sending input](#sending-input). |
@@ -127,6 +128,18 @@ app.plugins.plugins["terminal-agent-tabs"].api
 | `closeSession(sessionId)` | `(string) => boolean` | Close a session's tab. See [Closing a session](#closing-a-session). |
 
 Agents and scripts usually find the [CLI commands](#cli-commands) easier than `obsidian eval`: they wrap these members, answer with one line of JSON, and keep agents from typing into tabs they did not open.
+
+### PublicProfileInfo fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `string` | Pass as `cliId` or CLI `profile=`. The plain shell uses `__default_shell__`. |
+| `name` | `string` | Display name, such as `Default Shell`. |
+| `agentKind` | `'claude' \| 'codex' \| 'none'` | Resolved kind after automatic detection or an explicit choice. |
+| `isDefault` | `boolean` | Whether `new` uses this profile when you omit `profile=`. |
+| `supportsResume` | `boolean` | Whether the profile can resume a conversation. |
+
+The snapshot excludes executable paths and arguments.
 
 ### Calling it from a terminal
 
@@ -245,7 +258,7 @@ The variable is always set by TAT itself, so a value inherited from an outer tab
 
 With Obsidian's command line interface enabled (see [Calling it from a terminal](#calling-it-from-a-terminal)), TAT adds commands named `terminal-agent-tabs:<action>`. They let an agent open tabs for other agents, hand them work, wait, read the result and close the tabs. On an Obsidian version without plugin CLI commands, TAT adds none and nothing else changes.
 
-Put `vault=<name>` before the command. Placed after the command, it is ignored and the command goes to the active vault.
+Every tab receives the vault name in `TAT_VAULT`. Inside a tab, use `vault="$TAT_VAULT"`. Put `vault=<name>` before the command. Placed after the command, it is ignored and the command goes to the active vault.
 
 ```sh
 obsidian vault=MyVault terminal-agent-tabs:list
@@ -256,11 +269,23 @@ Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":f
 | Command | Flags | Result |
 |---------|-------|--------|
 | `list` | — | `apiVersion` and `sessions` (an array of [`PublicSessionInfo`](#publicsessioninfo-fields)). |
+| `profiles` | — | `profiles`, an array of [PublicProfileInfo](#publicprofileinfo-fields) objects. Use an `id` as `profile=` for `new`. |
 | `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground` | `session`: the new tab. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
-| `send` | `caller=`, `id=`, `text=` (all required), `noenter`, `force` | `sessionId` and `sentAt`. Types `text` and presses Enter, like `sendMessage()`. With `noenter`, it only types. In `text`, `\n` is a newline, `\t` a tab and `\\` a backslash. |
+| `send` | `caller=`, `id=` and exactly one of `text=` or `key=` required, optional `noenter`, `force` | `sessionId` and `sentAt`. With `key=`, also returns normalized `keys` and timestamps the first key. |
 | `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. |
 | `wait` | `id=` (required), `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
 | `close` | `caller=`, `id=` (both required), `force` | `sessionId` and `closed`. |
+
+With `text=`, TAT preserves leading and trailing whitespace. A single space is valid. Empty text is rejected. Use `\n` for a newline, `\t` for a tab and `\\` for a backslash. TAT presses Enter after the text unless you pass `noenter`.
+
+With `key=`, send up to 32 comma-separated names, case-insensitive. Valid names are `enter`, `esc` (alias `escape`), `tab`, `shift-tab`, `backspace`, `space`, `up`, `down`, `left`, `right`, `ctrl-c` and digits `0`–`9`. TAT validates the whole list, then sends each key separately about 80 ms apart. It adds no Enter and ignores `noenter`.
+
+```sh
+# Choose the next item in a picker and confirm.
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id="$child" key=down,enter
+# Dismiss a dialog.
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id="$child" key=esc
+```
 
 `caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` takes no `caller` and can read any tab because it changes nothing.
 
@@ -269,14 +294,16 @@ Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":f
 A full round trip from inside a tab:
 
 ```sh
-obsidian vault=MyVault terminal-agent-tabs:new caller="$TAT_SESSION_ID" profile=claude cwd=/Users/me/repo
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:profiles
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:new caller="$TAT_SESSION_ID" profile=claude cwd=/Users/me/repo
 # {"ok":true,"session":{"sessionId":"<id>",...,"openedBy":"<your TAT_SESSION_ID>"}}
-obsidian vault=MyVault terminal-agent-tabs:send caller="$TAT_SESSION_ID" id=<id> text="Run the tests and list the failures"
+child="<id>"  # Use the sessionId returned by new.
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id="$child" text="Run the tests and list the failures"
 # {"ok":true,"sessionId":"<id>","sentAt":"2026-11-29T01:02:03.000Z"}
-obsidian vault=MyVault terminal-agent-tabs:wait id=<id> since=2026-11-29T01:02:03.000Z
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:wait id="$child" since=2026-11-29T01:02:03.000Z
 # {"ok":true,"sessionId":"<id>","settled":true,"agentActivity":"idle","waitedMs":41250}
-obsidian vault=MyVault terminal-agent-tabs:read id=<id> lines=200
-obsidian vault=MyVault terminal-agent-tabs:close caller="$TAT_SESSION_ID" id=<id>
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:read id="$child" lines=200
+obsidian vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_ID" id="$child"
 ```
 
 A new agent tab takes a few seconds to start. Use `read` to check that its prompt is up before the first `send`.
