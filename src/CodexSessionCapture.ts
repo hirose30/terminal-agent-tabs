@@ -70,6 +70,14 @@ export class CodexSessionCapture {
 		return candidates[0]?.id ?? null;
 	}
 
+	/** Reuse the exact file whose metadata identified a newly captured session. */
+	capturedFile(id: string): string | undefined {
+		for (const { meta } of this.metaCache.values()) {
+			if (meta?.id === id) return meta.file;
+		}
+		return undefined;
+	}
+
 	private sessionsRoot(): string {
 		return this.sessionsDir;
 	}

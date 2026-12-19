@@ -1,6 +1,9 @@
 import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
+import { findRollout, readCodexReply } from './CodexReply';
+import { makeReply, type ReplyMode } from './LastReply';
+import type { PublicReply } from './PublicApi';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -388,6 +391,7 @@ export class SessionManager {
 				this.getClaimedCodexSessionIds(session.sessionId)
 			);
 			if (id) {
+				session.codexRolloutPath = capture.capturedFile(id);
 				if (id !== session.codexSessionId) {
 					if (session.codexSessionId) this.codexSessionClaims.delete(session.codexSessionId);
 					session.codexSessionId = id;
@@ -561,9 +565,11 @@ export class SessionManager {
 			this.notifiedAgentProfiles.add(profile.id);
 			new Notice(`Could not detect the agent for ${profile.displayName}. If this command runs Claude Code or Codex, choose that agent kind in the profile settings.`);
 		}
-		const captureCodexSession = this.resolveResumeStrategy(profile) === 'continue-latest';
+		const kind = resolveAgentKind(profile);
+		const captureCodexSession = kind === 'codex' || this.resolveResumeStrategy(profile) === 'continue-latest';
+		const codexSessionsDir = codexSessionsRoot(profile, os.homedir());
 		const capture = new CodexSessionCapture({
-			sessionsDir: codexSessionsRoot(profile, os.homedir()),
+			sessionsDir: codexSessionsDir,
 			debug: (message, error) => {
 				if (this.isDebugEnabled()) console.debug(message, error);
 			}
@@ -616,7 +622,7 @@ export class SessionManager {
 				fontSize: this.plugin.settings.defaultFontSize,
 				headerText: defaultHeader,
 				status: 'error',
-				agentKind: resolveAgentKind(profile),
+				agentKind: kind,
 				agentActivity: 'unknown',
 				agentActivityChangedAt: null,
 				exitCode: null,
@@ -640,12 +646,15 @@ export class SessionManager {
 			fontSize: this.plugin.settings.defaultFontSize,
 			headerText: defaultHeader,
 			status: 'running',
-			agentKind: resolveAgentKind(profile),
+			agentKind: kind,
 			agentActivity: 'unknown',
 			agentActivityChangedAt: null,
 			exitCode: null,
 			createdAt: new Date(),
 			cliId: profile.id,
+			replyMode: kind === 'codex' ? 'codex-transcript' : kind === 'claude'
+				? (this.plugin.settings.hookLogStopEnabled ? 'claude-stop-hook' : 'stop-disabled') : 'unsupported',
+			codexSessionsDir: kind === 'codex' ? codexSessionsDir : undefined,
 			supportsResume: launchCommand.supportsResume,
 			launchCwd,
 			// Seed with the restored id (if any); the post-launch capture below refreshes it.
@@ -916,18 +925,47 @@ export class SessionManager {
 		}
 	}
 
+	getReplyMode(sessionId: string): ReplyMode {
+		const mode = this.sessions.get(sessionId)?.replyMode;
+		if (mode === 'claude-stop-hook' && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
+		return mode ?? 'unsupported';
+	}
+
+	async getLastReply(sessionId: string): Promise<PublicReply | null> {
+		const session = this.sessions.get(sessionId);
+		if (!session) return null;
+		const mode = this.getReplyMode(sessionId);
+		if (mode === 'claude-stop-hook') return session.lastReply ?? null;
+		const { codexSessionId: id, codexSessionsDir: root } = session;
+		if (mode !== 'codex-transcript' || !id || !root) return null;
+		const file = session.codexRolloutPath ?? await findRollout(root, id);
+		if (!file || session.codexSessionId !== id) return null;
+		session.codexRolloutPath = file;
+		const reply = await readCodexReply(file);
+		return this.sessions.get(sessionId) === session && session.codexSessionId === id ? reply : null;
+	}
+
 	/**
 	 * Apply an observed activity event (OSC title prefix or hook) through the
 	 * transition rules in AgentActivity.ts. No-ops when the state does not
 	 * change: while working, the spinner retitles at high frequency and must
 	 * not trigger a sidebar re-render per frame.
 	 */
-	updateSessionActivity(sessionId: string, event: AgentActivityEvent, source: 'observed' | 'default' = 'observed'): void {
+	updateSessionActivity(
+		sessionId: string,
+		event: AgentActivityEvent,
+		{ source, reply }: { source?: 'observed' | 'default'; reply?: string } = {}
+	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
 		// A turn that ends while already idle (a quick reply whose spinner was never seen)
 		// changes no state, so record the turn end itself for API callers waiting on a reply.
-		if (event === 'hook-stop') session.lastTurnEndedAt = new Date();
+		if (event === 'hook-stop') {
+			session.lastTurnEndedAt = new Date();
+			if (reply !== undefined && this.getReplyMode(sessionId) === 'claude-stop-hook') {
+				session.lastReply = makeReply(reply, session.lastTurnEndedAt, 'claude-stop-hook');
+			}
+		}
 		// A generated Codex tab label also parses as idle, even before the first PTY byte.
 		if (source !== 'default' && session.status === 'running') {
 			session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, event, Date.now());

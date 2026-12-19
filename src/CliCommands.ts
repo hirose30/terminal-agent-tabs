@@ -1,3 +1,4 @@
+import type { ReplyMode } from './LastReply';
 import type { CliData, CliFlags, CliHandler } from 'obsidian';
 import {
 	MAX_OPENED_BY_LENGTH,
@@ -7,7 +8,7 @@ import {
 } from './PublicApi';
 
 /**
- * Obsidian CLI commands for Terminal Agent Tabs (`obsidian terminal-agent-tabs:<action>`).
+ * Obsidian CLI commands for Terminal Agent Tabs (`obsidian-cli terminal-agent-tabs:<action>`).
  *
  * The CLI is the shared entry point for agents outside Obsidian (herdr workers,
  * other apps) and agents inside TAT tabs. Each handler is a thin adapter over
@@ -57,6 +58,7 @@ export class CliInputError extends Error {
 
 export interface CliContext {
 	api: TerminalAgentTabsApi;
+	replyMode: (id: string) => ReplyMode;
 	now: () => number;
 	sleep: (ms: number) => Promise<void>;
 }
@@ -286,15 +288,49 @@ export function handleRead(ctx: CliContext, params: CliData): string {
 	return cliOk({ sessionId: id, agentActivity: session?.agentActivity ?? null, text });
 }
 
-export async function handleWait(ctx: CliContext, params: CliData): Promise<string> {
-	const id = stringFlag(params, 'id', true);
-	const until = params.until === undefined ? 'settled' : stringFlag(params, 'until', true);
-	if (until !== 'settled' && until !== 'ready') throw new CliInputError('bad_flag', 'until must be settled or ready');
+function sinceFlag(params: CliData): number | undefined {
 	const since = stringFlag(params, 'since');
 	const sinceMs = since === undefined ? undefined : Date.parse(since);
 	if (sinceMs !== undefined && Number.isNaN(sinceMs)) {
 		throw new CliInputError('bad_flag', 'since must be an ISO 8601 time (use sentAt from send)');
 	}
+	return sinceMs;
+}
+
+export async function handleReply(ctx: CliContext, params: CliData): Promise<string> {
+	const id = stringFlag(params, 'id', true);
+	const sinceMs = sinceFlag(params);
+	const deadline = ctx.now() + 2000;
+	for (;;) {
+		if (!findSession(ctx.api, id)) return cliError('not_found', 'no open tab with that id');
+		const mode = ctx.replyMode(id);
+		if (mode === 'unsupported') return cliError('reply_unavailable', 'only Claude Code and Codex report replies; try read');
+		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Claude Code Stop logging is disabled for this tab; try read');
+		const reply = await ctx.api.getLastReply(id);
+		const target = findSession(ctx.api, id);
+		if (!target) return cliError('not_found', 'no open tab with that id');
+		if (reply && (sinceMs === undefined || Date.parse(reply.endedAt) > sinceMs)) {
+			return cliOk({ sessionId: id, ...reply, agentActivity: target.agentActivity });
+		}
+		// Codex can report idle just before its first completion reaches disk.
+		const remaining = deadline - ctx.now();
+		if (sinceMs !== undefined && mode === 'codex-transcript' && target.agentActivity === 'idle') {
+			if (remaining > 0) {
+				await ctx.sleep(Math.min(remaining, WAIT_POLL_MS));
+				continue;
+			}
+		} else if (!reply) {
+			return cliError('no_reply', 'no completed reply is available yet');
+		}
+		return cliError('no_new_reply', 'no reply finished after since');
+	}
+}
+
+export async function handleWait(ctx: CliContext, params: CliData): Promise<string> {
+	const id = stringFlag(params, 'id', true);
+	const until = params.until === undefined ? 'settled' : stringFlag(params, 'until', true);
+	if (until !== 'settled' && until !== 'ready') throw new CliInputError('bad_flag', 'until must be settled or ready');
+	const sinceMs = sinceFlag(params);
 	const timeout = intFlag(params, 'timeout', 0, WAIT_MAX_TIMEOUT_MS) ?? WAIT_DEFAULT_TIMEOUT_MS;
 	if (until === 'ready') {
 		const result = await waitForReady(ctx, id, timeout);
@@ -408,6 +444,15 @@ export const CLI_COMMANDS: CliCommandSpec[] = [
 		description: 'List available profiles for new tabs',
 		flags: null,
 		handler: (ctx) => cliOk({ profiles: ctx.api.listProfiles() }),
+	},
+	{
+		action: 'reply',
+		description: 'Return the last completed agent reply',
+		flags: {
+			id: ID_FLAG,
+			since: { value: '<ISO time>', description: 'Only return a reply after this time (sentAt from send)' },
+		},
+		handler: handleReply,
 	},
 ];
 

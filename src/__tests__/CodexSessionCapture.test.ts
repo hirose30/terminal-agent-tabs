@@ -62,6 +62,8 @@ describe('CodexSessionCapture', () => {
 		expect([...baseline]).toEqual(['private-existing']);
 		writeRollout(privateHome, 'private-new', home, sinceMs + 200);
 		expect(capture.findNewRolloutId(cwd, sinceMs, baseline, new Set())).toBe('private-new');
+		expect(capture.capturedFile('private-new')).toBe(path.join(dayDir(privateHome, sinceMs), 'rollout-private-new.jsonl'));
+		expect(capture.capturedFile('default-only')).toBeUndefined();
 	});
 
 	it('ignores rollout ids present in the pre-spawn baseline', () => {

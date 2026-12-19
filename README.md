@@ -124,6 +124,7 @@ app.plugins.plugins["terminal-agent-tabs"].api
 | `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
 | `sendInput(sessionId, text)` | `(string, string) => boolean` | Type into a session. See [Sending input](#sending-input). |
 | `sendMessage(sessionId, text)` | `(string, string) => Promise<boolean>` | Type text, then press Enter as a separate keystroke. See [Sending input](#sending-input). |
+| `getLastReply(sessionId)` | `(string) => Promise<PublicReply \| null>` | Latest completed [agent reply](#agent-replies), independent of screen size. |
 | `readScreen(sessionId, options?)` | `(string, { lines?: number }) => string \| null` | Text on a session's screen. See [Reading the screen](#reading-the-screen). |
 | `closeSession(sessionId)` | `(string) => boolean` | Close a session's tab. See [Closing a session](#closing-a-session). |
 
@@ -143,15 +144,17 @@ The snapshot excludes executable paths and arguments.
 
 ### Calling it from a terminal
 
-With Obsidian's command line interface enabled (Settings → Advanced → Command line interface; Obsidian 1.12.4+):
+With Obsidian's command line interface enabled (Settings → Advanced → Command line interface; Obsidian 1.12.4+), Obsidian adds its app folder to your `PATH`. Call it as `obsidian-cli`:
 
 ```sh
 obsidian-cli eval code='JSON.stringify(app.plugins.plugins["terminal-agent-tabs"].api.listSessions())'
 ```
 
-If `obsidian` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian`.
+If `obsidian-cli` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian-cli`.
 
-Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI binary can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions.
+Use `obsidian-cli`, not `obsidian`. On macOS, Obsidian's app folder holds two programs: the app itself (`Obsidian`) and the command line client (`obsidian-cli`). File names on macOS ignore case, so `obsidian` runs the app program, which hands the command to the running Obsidian through a second app process. When its output goes to a pipe or a command substitution (`| jq`, `$(…)`), that process often stays running after it has printed, so the caller waits forever and the process is left behind. On Obsidian 1.15.1, `obsidian vault=<name> commands | cat` did not finish in 10 of 10 runs; `obsidian-cli vault=<name> commands | cat` finished every time. Inside a sandbox the app program also exits without any message, while `obsidian-cli` says that it cannot reach Obsidian (see [Sandboxes](#sandboxes)).
+
+Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions.
 
 Prefer launching Obsidian from the Dock or Finder. An app launched from a terminal (for example with `open -a Obsidian`) inherits that shell's environment. Before starting a tab, TAT removes the variables that identify the launching session or terminal: agent session markers such as `CLAUDE_CODE_SESSION_ID`, plus `HERDR_*`, `TMUX`, and `TERM_PROGRAM`. Every other variable still reaches every tab, for example a modified `PATH` or `CLAUDE_CONFIG_DIR`.
 
@@ -213,7 +216,7 @@ obsidian-cli eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSes
 | `background` | `boolean` | `false` | Open the tab behind the active one, so the user's view and keyboard focus stay where they are. |
 | `openedBy` | `string` | — | Name of who is opening the tab, at most 128 characters. It is reported back as `openedBy` in `PublicSessionInfo`. |
 
-A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. Read long output from it with `readScreen(id, { lines })`.
+A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. For terminals with scrollback, read long output with `readScreen(id, { lines })`. For Claude Code and Codex replies, use `await api.getLastReply(id)` or the `reply` command.
 
 The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds.
 
@@ -246,6 +249,23 @@ Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent do
 
 `readScreen(sessionId)` returns the plain text currently visible in the session's terminal, with trailing blank lines removed. `readScreen(sessionId, { lines: n })` returns the last `n` lines of the terminal buffer instead, scrollback included (`n` from 1 to 5000). It returns `null` if the session has no open tab.
 
+Claude Code in full-screen mode and Codex keep no scrollback. Even `lines: 5000` cannot recover text that scrolled away. Use `getLastReply` or the CLI command `reply` for the final message.
+
+### Agent replies
+
+`await api.getLastReply(sessionId)` resolves to the latest known final message, even if another turn is underway. It resolves to `null` for a missing tab, an unsupported agent, disabled Stop logging, a missing transcript or no known reply.
+
+```ts
+interface PublicReply {
+  text: string
+  endedAt: string // ISO 8601
+  source: 'claude-stop-hook' | 'codex-transcript'
+  truncated?: true
+}
+```
+
+TAT keeps Claude Code's last Stop message in memory for the life of the tab. Its completion time is when TAT observes the hook. For Codex, TAT reads the latest recorded completion from the last 8 MiB of the conversation transcript on demand, including for resumed conversations. Both sources return up to 1 MiB of UTF-8 text and include `truncated: true` only when the message exceeds that limit.
+
 ### Closing a session
 
 `closeSession(sessionId)` closes the session's tab, which ends its process, and returns `true`. The active tab stays where it is. It returns `false` if the session has no open tab.
@@ -270,7 +290,7 @@ Every tab receives the vault name in `TAT_VAULT`. Inside a tab, use `vault="$TAT
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:list
 ```
 
-Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":false,"error":{"code":"...","message":"..."}}` on failure. The `obsidian-cli` command exits with 0 even when a command fails, so check `ok` instead of the exit code.
+When a command reaches the plugin, `obsidian-cli` exits with 0 even on failure. Check `ok` in the single line of JSON that TAT returns. Success looks like `{"ok":true,...}` and failure looks like `{"ok":false,"error":{"code":"...","message":"..."}}`. Obsidian itself prints a plain-text (non-JSON) error for unknown commands. If `obsidian-cli` cannot reach Obsidian, see [Sandboxes](#sandboxes).
 
 | Command | Flags | Result |
 |---------|-------|--------|
@@ -278,7 +298,8 @@ Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":f
 | `profiles` | — | `profiles`, an array of [PublicProfileInfo](#publicprofileinfo-fields) objects. Use an `id` as `profile=` for `new`. |
 | `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground`, `ready`, `timeout=<ms>` | `session` for the new tab, plus `ready` when requested. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
 | `send` | `caller=`, `id=` and exactly one of `text=` or `key=` required, optional `noenter`, `force` | `sessionId`, `sentAt` and `submitted`. With `key=`, also returns normalized `keys` and timestamps the first key. |
-| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. |
+| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. Claude Code in full-screen mode and Codex keep no scrollback, so `lines` cannot recover earlier output. Use `reply` for the final message. |
+| `reply` | `id=` (required), `since=<ISO time>` | `sessionId`, `agentActivity` and the [PublicReply fields](#agent-replies). |
 | `wait` | `id=` (required), `until=settled` or `until=ready`, `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
 | `close` | `caller=`, `id=` (both required), `force` | `sessionId` and `closed`. |
 
@@ -293,7 +314,7 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id="$child" key=esc
 ```
 
-`caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` takes no `caller` and can read any tab because it changes nothing.
+`caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` and `reply` can read any tab without `caller`.
 
 Use `new ... ready` before the first send. It returns a refreshed session and `ready: true` once `agentReadyAt` is set. It returns `ready: false` on timeout (default 30000 ms, maximum 85000) or immediately for unsupported kinds. To keep waiting or check an existing tab, use `wait id=<id> until=ready`. Check `settled` for the result. This mode accepts `unknown` during startup, ignores the `since` threshold and reports `ready_unknown` for unsupported kinds. Readiness persists through later turns. A startup notice can still cover the prompt.
 
@@ -301,7 +322,9 @@ For Claude Code and Codex, `send` returns `not_ready` during startup unless you 
 
 `wait` (default `until=settled`) returns as soon as the tab's agent is not `working`. With `since`, it also requires a state change or a finished turn after that time. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
 
-A full round trip from inside a tab. Check `ok` at each step, `ready` before sending and `settled` before reading the result.
+After `wait` settles, call `reply` with the same `since`. Only replies that ended strictly after that time qualify. An older or equal reply gives `no_new_reply`. Codex sometimes reports idle before it writes the completion. With `since`, TAT retries an idle Codex tab for up to two seconds and returns `no_new_reply` if still waiting, even on the first turn. Retry briefly if that happens. Otherwise, `no_reply` means no finished reply is known yet. For `reply_unavailable` (unsupported agent or disabled Stop logging), use `read` to inspect the screen.
+
+The example below shows a full round trip from inside a tab. Check `ok` at each step, `ready` before sending and `settled` before reading the result.
 
 ```sh
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:profiles
@@ -310,13 +333,66 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:new caller="$TAT_SESSION_ID"
 child="<id>"  # Use the sessionId returned by new.
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id="$child" text="Run the tests and list the failures"
 # {"ok":true,"sessionId":"<id>","sentAt":"2026-11-29T01:02:03.000Z","submitted":true}
-obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:wait id="$child" since=2026-11-29T01:02:03.000Z
+sentAt="2026-11-29T01:02:03.000Z"  # Use the sentAt returned by send.
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:wait id="$child" since="$sentAt"
 # {"ok":true,"sessionId":"<id>","settled":true,"agentActivity":"idle","waitedMs":41250}
-obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:read id="$child" lines=200
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:reply id="$child" since="$sentAt"
+# {"ok":true,"sessionId":"<id>","text":"All tests passed.","endedAt":"2026-11-29T01:02:44.250Z","source":"claude-stop-hook","agentActivity":"idle"}
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_ID" id="$child"
 ```
 
-Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, and `failed` for anything else.
+Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, `reply_unavailable`, `no_reply`, `no_new_reply`, and `failed` for anything else.
+
+### Sandboxes
+
+`obsidian-cli` talks to Obsidian through a socket in your home folder, `~/.obsidian-cli.sock`. An agent that runs its shell commands in a sandbox cannot reach it unless the sandbox allows that socket. `obsidian-cli` then prints `The CLI is unable to find Obsidian. Please make sure Obsidian is running and try again.` and no JSON.
+
+- **Claude Code** (sandbox enabled): allow the socket in `settings.json`. Use the absolute path.
+
+  ```json
+  {
+    "sandbox": {
+      "network": {
+        "allowUnixSockets": ["/Users/<you>/.obsidian-cli.sock"]
+      }
+    }
+  }
+  ```
+
+- **Codex** (`workspace-write` sandbox): the socket is reachable when the sandbox allows network access. Either turn it on in `~/.codex/config.toml` (this also allows other network access):
+
+  ```toml
+  [sandbox_workspace_write]
+  network_access = true
+  ```
+
+  or let Codex run `obsidian-cli` outside the sandbox when it asks for approval.
+
+Without a sandbox, nothing needs to be allowed.
+
+### Instructions for agents
+
+Agents do not know about TAT unless you tell them. Paste this into the instructions file your agents read (`CLAUDE.md`, `AGENTS.md`, …):
+
+````markdown
+## Handing work to other agents (Terminal Agent Tabs)
+
+You may be running in a Terminal Agent Tabs tab in Obsidian (then `$TAT_SESSION_ID` is set). You can open tabs for other agents, give them work and read their answers:
+
+```sh
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:profiles        # profile ids you can open
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:new caller="$TAT_SESSION_ID" profile=<id> cwd=<absolute path> ready
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id=<sessionId> text="<task>"   # keep sentAt
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:wait id=<sessionId> since=<sentAt>    # repeat while "settled" is false
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:reply id=<sessionId> since=<sentAt>   # the full final answer
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_ID" id=<sessionId>
+```
+
+- Every command prints one line of JSON. Check `"ok"`; the exit code is always 0.
+- Use `obsidian-cli`, never `obsidian` (it can hang when piped).
+- If the other agent shows a question or picker, look with `read id=<sessionId>` and answer with `send ... key=down,enter`, `key=1`, or `key=esc`.
+- Only send to and close tabs you opened.
+````
 
 ### Security
 

@@ -79,6 +79,14 @@ export interface PublicSessionInfo {
 /** Longest `openedBy` name accepted. */
 export const MAX_OPENED_BY_LENGTH = 128;
 
+export interface PublicReply {
+	text: string;
+	/** ISO 8601 completion time. */
+	endedAt: string;
+	source: 'claude-stop-hook' | 'codex-transcript';
+	truncated?: true;
+}
+
 /** Options accepted by `readScreen()`. */
 export interface ReadScreenOptions {
 	/**
@@ -147,6 +155,7 @@ export interface TerminalAgentTabsApi {
 	 * until it is shown, so read long output with `lines`.
 	 */
 	readScreen(sessionId: string, options?: ReadScreenOptions): string | null;
+	getLastReply(sessionId: string): Promise<PublicReply | null>;
 	/**
 	 * Close the session's tab (ending its process), keeping the active tab where
 	 * it is. Returns false when the session has no open tab.
@@ -300,6 +309,7 @@ export interface PublicApiDeps {
 	getOpenedBy(sessionId: string): string | null;
 	/** Terminal text of the session's open tab, or null when it has none. */
 	readScreen(sessionId: string, lines: number | undefined): string | null;
+	getLastReply(sessionId: string): Promise<PublicReply | null>;
 	/** Close the session's tab; false when it has none. */
 	closeSession(sessionId: string): boolean;
 	/** Wait between typing a message and pressing Enter (injected for tests). */
@@ -389,6 +399,11 @@ export function createPublicApi(deps: PublicApiDeps): TerminalAgentTabsApi {
 			if (!writeInput(sessionId, text)) return false;
 			await deps.delay(SUBMIT_DELAY_MS);
 			return writeInput(sessionId, '\r');
+		},
+		getLastReply: async (sessionId: string): Promise<PublicReply | null> => {
+			requireString('getLastReply', 'sessionId', sessionId);
+			const reply = await deps.getLastReply(sessionId);
+			return reply ? { ...reply } : null;
 		},
 		readScreen: (sessionId: string, options?: ReadScreenOptions): string | null => {
 			requireString('readScreen', 'sessionId', sessionId);

@@ -94,6 +94,10 @@ export interface Session {
 	agentActivityChangedAt: Date | null;
 	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
 	lastTurnEndedAt?: Date | null;
+	lastReply?: import('./PublicApi').PublicReply;
+	replyMode?: import('./LastReply').ReplyMode;
+	codexSessionsDir?: string;
+	codexRolloutPath?: string;
 	exitCode: number | null;
 	createdAt: Date;
 	cliId: string;

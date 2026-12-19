@@ -686,7 +686,7 @@ export class ClaudeSessionView extends ItemView {
 				state === 'working' ? 'osc-working'
 					: state === 'blocked' ? 'osc-blocked'
 						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle',
-				source
+				{ source }
 			);
 		}
 		const nextHeaderText = cleanTitle || this.headerText || 'Coding Session';

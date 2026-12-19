@@ -22,6 +22,7 @@ export interface HookEvent {
 	rawNotificationType?: string;
 	/** tool_name from a PreToolUse payload (e.g. 'AskUserQuestion'), if present. */
 	toolName?: string;
+	lastAssistantMessage?: string;
 }
 
 export type HookEventCallback = (event: HookEvent) => void;
@@ -108,7 +109,8 @@ export class HookEventMonitor {
 				return;
 			}
 
-			if (isOverSizeLimit(stats.size, this.maxSizeBytes)) {
+			// Drain pending Stop records before rotating, including multi-chunk replies.
+			if (stats.size === this.readOffset && isOverSizeLimit(stats.size, this.maxSizeBytes)) {
 				this.rotate();
 				return;
 			}
@@ -239,7 +241,9 @@ export function parseHookLine(line: string): HookEvent | null {
 		tatSessionId,
 		agentSessionId,
 		rawNotificationType,
-		toolName
+		toolName,
+		lastAssistantMessage: rawEventType.toLowerCase() === 'stop' && typeof payload.last_assistant_message === 'string'
+			? payload.last_assistant_message : undefined
 	};
 }
 

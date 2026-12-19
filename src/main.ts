@@ -89,6 +89,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 			writeToSession: (sessionId, text) => this.sessionManager.writeToSession(sessionId, text),
 			markUserInput: (sessionId) => this.sessionManager.updateSessionActivity(sessionId, 'user-input'),
 			getOpenedBy: (sessionId) => this.sessionOpeners.get(sessionId) ?? null,
+			getLastReply: (sessionId) => this.sessionManager.getLastReply(sessionId),
 			readScreen: (sessionId, lines) => {
 				const view = this.findSessionView(sessionId);
 				return view ? view.readScreenText(lines) : null;
@@ -105,6 +106,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				: undefined,
 			{
 				api: this.api,
+				replyMode: (id) => this.sessionManager.getReplyMode(id),
 				now: () => Date.now(),
 				sleep: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 			}
@@ -453,7 +455,9 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		if (targetSessionId) {
 			const activityEvent = hookActivityEvent(event.notificationType, event.rawNotificationType);
 			if (activityEvent) {
-				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent);
+				// Never attach reply text to a heuristic fallback tab.
+				const reply = targetSessionId === event.tatSessionId ? event.lastAssistantMessage : undefined;
+				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent, { reply });
 			}
 		}
 
