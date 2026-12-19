@@ -10,6 +10,7 @@ import {
 	handleList,
 	handleNew,
 	handleRead,
+	handleReply,
 	handleSend,
 	handleWait,
 	isWaitSettled,
@@ -43,6 +44,7 @@ function makeMocks() {
 		createSession: vi.fn((_options?: unknown) => Promise.resolve(info())),
 		sendInput: vi.fn((_id: string, _text: string) => true),
 		sendMessage: vi.fn((_id: string, _text: string) => Promise.resolve(true)),
+		getLastReply: vi.fn(() => Promise.resolve(null)),
 		readScreen: vi.fn((_id: string, _options?: unknown): string | null => 'screen text'),
 		closeSession: vi.fn((_id: string) => true),
 	};
@@ -61,6 +63,7 @@ function ctxOver(api: TerminalAgentTabsApi, start = Date.parse('2026-11-26T01:00
 	return {
 		api,
 		clock,
+		replyMode: () => 'claude-stop-hook',
 		now: () => clock.t,
 		sleep: (ms) => {
 			clock.t += ms;
@@ -334,6 +337,58 @@ describe('registerCliCommands', () => {
 		const register = vi.fn();
 		expect(registerCliCommands(register, ctxOver(fakeApi()))).toBe(CLI_COMMANDS.length);
 		const ids = register.mock.calls.map((call) => call[0] as string);
-		expect(ids).toEqual(['list', 'new', 'send', 'read', 'wait', 'close'].map((a) => `${CLI_COMMAND_PREFIX}:${a}`));
+		expect(ids).toEqual(['list', 'new', 'send', 'read', 'wait', 'close', 'reply'].map((a) => `${CLI_COMMAND_PREFIX}:${a}`));
+	});
+});
+
+describe('handleReply', () => {
+	const id = 'child';
+	const since = '2026-11-26T01:00:00.000Z';
+	const reply = { text: 'first\nlast', endedAt: since, source: 'claude-stop-hook' };
+	it('leaves validation to TAT so a missing id returns JSON', async () => {
+		const spec = CLI_COMMANDS.find(command => command.action === 'reply');
+		if (!spec?.flags) throw new Error('Missing reply flags');
+		for (const flag of Object.values(spec.flags)) expect(flag.required).not.toBe(true);
+		const result = await wrapCliHandler(ctxOver(fakeApi()), spec)({});
+		expect(parse(result)).toEqual({ ok: false, error: { code: 'missing_flag', message: 'id=<value> is required' } });
+	});
+	it('reads any tab without caller and preserves multiline text', async () => {
+		const ctx = ctxOver(fakeApi([info()], { getLastReply: () => Promise.resolve(reply) }));
+		const result = await handleReply(ctx, { id });
+		expect(result).not.toContain('\n');
+		expect(parse(result)).toEqual({ ok: true, sessionId: id, agentActivity: 'idle', ...reply });
+	});
+	it('distinguishes missing tabs and missing replies', async () => {
+		expect(await handleReply(ctxOver(fakeApi()), { id })).toContain('not_found');
+		expect(await handleReply(ctxOver(fakeApi([info()])), { id })).toContain('no_reply');
+	});
+	it.each(['unsupported', 'stop-disabled'] as const)('suggests read for %s', async mode => {
+		const ctx = ctxOver(fakeApi([info()]));
+		ctx.replyMode = () => mode;
+		expect(await handleReply(ctx, { id })).toMatch(/reply_unavailable.*read/);
+	});
+	it('rejects invalid dates and excludes equal or older replies', async () => {
+		const ctx = ctxOver(fakeApi([info()], { getLastReply: () => Promise.resolve(reply) }));
+		await expect(handleReply(ctx, { id, since: 'bad' })).rejects.toMatchObject({ code: 'bad_flag' });
+		for (const time of [since, '2026-11-27']) {
+			expect(await handleReply(ctx, { id, since: time })).toContain('no_new_reply');
+		}
+	});
+	it('retries idle Codex until a newer completion arrives', async () => {
+		const fresh = { ...reply, source: 'codex-transcript', endedAt: '2026-11-26T01:00:00.001Z', truncated: true };
+		const getLastReply = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(reply).mockResolvedValue(fresh);
+		const ctx = ctxOver(fakeApi([info()], { getLastReply }));
+		ctx.replyMode = () => 'codex-transcript';
+		expect(parse(await handleReply(ctx, { id, since }))).toMatchObject({ ok: true, ...fresh });
+		expect(getLastReply).toHaveBeenCalledTimes(3);
+	});
+	it('bounds the first Codex completion race and skips retries without since', async () => {
+		const ctx = ctxOver(fakeApi([info()]));
+		ctx.replyMode = () => 'codex-transcript';
+		const start = ctx.now();
+		expect(await handleReply(ctx, { id })).toContain('no_reply');
+		expect(ctx.now()).toBe(start);
+		expect(await handleReply(ctx, { id, since })).toContain('no_new_reply');
+		expect(ctx.now() - start).toBe(2000);
 	});
 });

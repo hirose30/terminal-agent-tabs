@@ -68,6 +68,7 @@ function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<Public
 		markUserInput: () => undefined,
 		getOpenedBy: () => null,
 		readScreen: () => null,
+		getLastReply: () => Promise.resolve(null),
 		closeSession: () => false,
 		delay: () => Promise.resolve(),
 		...overrides
@@ -496,5 +497,16 @@ describe('profile-specific resume validation', () => {
 			.toBe('private-id');
 		expect(() => resolveCreateSessionOptions({ cliId: 'claude-sg', startMode: 'resume', resumeId: 'private-id' }, ctx))
 			.toThrow('no conversation');
+	});
+});
+
+describe('getLastReply', () => {
+	it('returns a copy and resolves null for unknown tabs', async () => {
+		const reply = { text: 'hello', source: 'claude-stop-hook' as const, endedAt: new Date().toISOString() };
+		const api = apiOver(() => [], { getLastReply: id => Promise.resolve(id === 'child' ? reply : null) });
+		const copy = await api.getLastReply('child');
+		expect(copy).toEqual(reply);
+		expect(copy).not.toBe(reply);
+		expect(await api.getLastReply('missing')).toBeNull();
 	});
 });

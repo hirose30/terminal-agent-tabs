@@ -123,6 +123,7 @@ app.plugins.plugins["terminal-agent-tabs"].api
 | `createSession(options?)` | `(CreateSessionOptions) => Promise<PublicSessionInfo>` | Open a new session tab. See [Opening a session](#opening-a-session). |
 | `sendInput(sessionId, text)` | `(string, string) => boolean` | Type into a session. See [Sending input](#sending-input). |
 | `sendMessage(sessionId, text)` | `(string, string) => Promise<boolean>` | Type text, then press Enter as a separate keystroke. See [Sending input](#sending-input). |
+| `getLastReply(sessionId)` | `(string) => Promise<PublicReply \| null>` | Latest completed [agent reply](#agent-replies), independent of screen size. |
 | `readScreen(sessionId, options?)` | `(string, { lines?: number }) => string \| null` | Text on a session's screen. See [Reading the screen](#reading-the-screen). |
 | `closeSession(sessionId)` | `(string) => boolean` | Close a session's tab. See [Closing a session](#closing-a-session). |
 
@@ -196,7 +197,7 @@ obsidian eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSession
 | `background` | `boolean` | `false` | Open the tab behind the active one, so the user's view and keyboard focus stay where they are. |
 | `openedBy` | `string` | — | Name of who is opening the tab, at most 128 characters. It is reported back as `openedBy` in `PublicSessionInfo`. |
 
-A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. Read long output from it with `readScreen(id, { lines })`.
+A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. For terminals with scrollback, read long output with `readScreen(id, { lines })`. For Claude Code and Codex replies, use `await api.getLastReply(id)` or the `reply` command.
 
 The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds.
 
@@ -226,6 +227,23 @@ Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent do
 ### Reading the screen
 
 `readScreen(sessionId)` returns the plain text currently visible in the session's terminal, with trailing blank lines removed. `readScreen(sessionId, { lines: n })` returns the last `n` lines of the terminal buffer instead, scrollback included (`n` from 1 to 5000). It returns `null` if the session has no open tab.
+
+Claude Code in full-screen mode and Codex keep no scrollback. Even `lines: 5000` cannot recover text that scrolled away. Use `getLastReply` or the CLI command `reply` for the final message.
+
+### Agent replies
+
+`await api.getLastReply(sessionId)` resolves to the latest known final message, even if another turn is underway. It resolves to `null` for a missing tab, an unsupported agent, disabled Stop logging, a missing transcript or no known reply.
+
+```ts
+interface PublicReply {
+  text: string
+  endedAt: string // ISO 8601
+  source: 'claude-stop-hook' | 'codex-transcript'
+  truncated?: true
+}
+```
+
+TAT keeps Claude Code's last Stop message in memory for the life of the tab. Its completion time is when TAT observes the hook. For Codex, TAT reads the latest recorded completion from the last 8 MiB of the conversation transcript on demand, including for resumed conversations. Both sources return up to 1 MiB of UTF-8 text and include `truncated: true` only when the message exceeds that limit.
 
 ### Closing a session
 
@@ -258,13 +276,16 @@ Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":f
 | `list` | — | `apiVersion` and `sessions` (an array of [`PublicSessionInfo`](#publicsessioninfo-fields)). |
 | `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground` | `session`: the new tab. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
 | `send` | `caller=`, `id=`, `text=` (all required), `noenter`, `force` | `sessionId` and `sentAt`. Types `text` and presses Enter, like `sendMessage()`. With `noenter`, it only types. In `text`, `\n` is a newline, `\t` a tab and `\\` a backslash. |
-| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. |
+| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. Claude Code in full-screen mode and Codex keep no scrollback, so `lines` cannot recover earlier output. Use `reply` for the final message. |
+| `reply` | `id=` (required), `since=<ISO time>` | `sessionId`, `agentActivity` and the [PublicReply fields](#agent-replies). |
 | `wait` | `id=` (required), `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
 | `close` | `caller=`, `id=` (both required), `force` | `sessionId` and `closed`. |
 
-`caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` takes no `caller` and can read any tab because it changes nothing.
+`caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` and `reply` can read any tab without `caller`.
 
 `wait` returns as soon as the tab's agent is not `working`. With `since`, it also requires a state change or a finished turn after that time. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
+
+After `wait` settles, call `reply` with the same `since`. Only replies that ended strictly after that time qualify. An older or equal reply gives `no_new_reply`. Codex sometimes reports idle before it writes the completion. With `since`, TAT retries an idle Codex tab for up to two seconds and returns `no_new_reply` if still waiting, even on the first turn. Retry briefly if that happens. Otherwise, `no_reply` means no finished reply is known yet. For `reply_unavailable` (unsupported agent or disabled Stop logging), use `read` to inspect the screen.
 
 A full round trip from inside a tab:
 
@@ -275,13 +296,13 @@ obsidian vault=MyVault terminal-agent-tabs:send caller="$TAT_SESSION_ID" id=<id>
 # {"ok":true,"sessionId":"<id>","sentAt":"2026-11-29T01:02:03.000Z"}
 obsidian vault=MyVault terminal-agent-tabs:wait id=<id> since=2026-11-29T01:02:03.000Z
 # {"ok":true,"sessionId":"<id>","settled":true,"agentActivity":"idle","waitedMs":41250}
-obsidian vault=MyVault terminal-agent-tabs:read id=<id> lines=200
-obsidian vault=MyVault terminal-agent-tabs:close caller="$TAT_SESSION_ID" id=<id>
+obsidian vault=MyVault terminal-agent-tabs:reply id=<id> since=2026-11-29T01:02:03.000Z
+# {"ok":true,"sessionId":"<id>","text":"All tests passed.","endedAt":"2026-11-29T01:02:44.250Z","source":"claude-stop-hook","agentActivity":"idle"}
 ```
 
 A new agent tab takes a few seconds to start. Use `read` to check that its prompt is up before the first `send`.
 
-Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `not_accepting_input`, `activity_unknown`, and `failed` for anything else.
+Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `not_accepting_input`, `activity_unknown`, `reply_unavailable`, `no_reply`, `no_new_reply`, and `failed` for anything else.
 
 ### Security
 

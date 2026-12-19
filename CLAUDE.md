@@ -78,7 +78,8 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers) |
 | `HookEventMonitor.ts` | `classifyHookEvent()` — event classification logic |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
-| `PublicApi.ts` | `listSessions()` public shape/copy semantics, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID` name |
+| `LastReply.ts`, `CodexReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing, rollout lookup, bounded tail reads and UTF-8 truncation. `CliCommands.test.ts` covers `reply`, time filtering, errors and retries. |
+| `PublicApi.ts` | `getLastReply()` returns a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `listSessions()` public shape/copy semantics, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID` name |
 | `SpawnEnv.ts` | `scrubInheritedEnv()` — removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
