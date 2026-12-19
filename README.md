@@ -114,7 +114,7 @@ The plugin exposes a small, versioned API for reading and driving sessions from 
 app.plugins.plugins["terminal-agent-tabs"].api
 ```
 
-> **Experimental in 1.3.0.** The members and fields below may still change in 1.4.0. The compatibility promise under [Stability](#stability) starts with 1.4.0.
+> Since 1.4.0, the members and fields below and the [CLI commands](#cli-commands) are covered by the compatibility promise under [Stability](#stability). In 1.3.0 the API was experimental.
 
 | Member | Type | Description |
 |--------|------|-------------|
@@ -153,6 +153,8 @@ obsidian-cli eval code='JSON.stringify(app.plugins.plugins["terminal-agent-tabs"
 If `obsidian-cli` is not on your `PATH`, use the absolute path `/Applications/Obsidian.app/Contents/MacOS/obsidian-cli`.
 
 Use `obsidian-cli`, not `obsidian`. On macOS, Obsidian's app folder holds two programs: the app itself (`Obsidian`) and the command line client (`obsidian-cli`). File names on macOS ignore case, so `obsidian` runs the app program, which hands the command to the running Obsidian through a second app process. When its output goes to a pipe or a command substitution (`| jq`, `$(…)`), that process often stays running after it has printed, so the caller waits forever and the process is left behind. On Obsidian 1.15.1, `obsidian vault=<name> commands | cat` did not finish in 10 of 10 runs; `obsidian-cli vault=<name> commands | cat` finished every time. Inside a sandbox the app program also exits without any message, while `obsidian-cli` says that it cannot reach Obsidian (see [Sandboxes](#sandboxes)).
+
+Rarely, `obsidian-cli` itself also printed its JSON line and then did not exit (once in about 35 calls during testing, from an agent's shell; not reproduced in 20 further runs). A script or agent should treat the JSON line as the end of the command and run calls with a time limit.
 
 Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions.
 
@@ -385,11 +387,13 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:new caller="$TAT_SESSION_ID"
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID" id=<sessionId> text="<task>"   # keep sentAt
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:wait id=<sessionId> since=<sentAt>    # repeat while "settled" is false
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:reply id=<sessionId> since=<sentAt>   # the full final answer
+obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:read id=<sessionId>                    # what its screen shows now
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_ID" id=<sessionId>
 ```
 
 - Every command prints one line of JSON. Check `"ok"`; the exit code is always 0.
 - Use `obsidian-cli`, never `obsidian` (it can hang when piped).
+- Treat the JSON line as the answer. Rarely, `obsidian-cli` prints it and then does not exit; run each call with a time limit (`wait` can take up to 85 seconds) and stop it if it is still running after the JSON line.
 - If the other agent shows a question or picker, look with `read id=<sessionId>` and answer with `send ... key=down,enter`, `key=1`, or `key=esc`.
 - Only send to and close tabs you opened.
 ````
@@ -400,10 +404,10 @@ Any code that runs inside Obsidian can use the API: other plugins, and any progr
 
 ### Stability
 
-In 1.3.0 the API is experimental: anything above may change in 1.4.0, without a change of `version`. Starting with 1.4.0, the API object and the `PublicSessionInfo` shape are a compatibility promise:
+Starting with 1.4.0, the API object, its documented object shapes (`PublicSessionInfo`, `PublicProfileInfo`, `PublicReply`), and the CLI commands with their flags, answer fields and error codes are a compatibility promise. (In 1.3.0 the API was experimental.)
 
-- Within a `version`, the documented members and fields will not be removed, renamed, or change type.
-- New fields or members may be added without changing `version`. Ignore fields you don't recognize.
+- Within a `version`, the documented members, fields, commands and flags will not be removed, renamed, or change type.
+- New fields, members, commands, flags and error codes may be added without changing `version`. Ignore fields you don't recognize, and treat an unknown error code like `failed`.
 - Any breaking change increments `version`. Check it before relying on the shape.
 
 Everything else on the plugin instance (`sessionManager`, view state passed to `setViewState`, internal fields) is implementation detail and may change in any release without notice.
