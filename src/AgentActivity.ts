@@ -28,6 +28,12 @@ export type AgentActivityEvent =
 	/** The user typed into the terminal (any real PTY input). */
 	| 'user-input';
 
+// Only real changes driven by the agent can satisfy wait since=.
+// Enter and Esc can clear a blocked state locally before the agent responds.
+export function isAgentSignal(event: AgentActivityEvent, source?: 'observed' | 'default'): boolean {
+	return source !== 'default' && event !== 'user-input';
+}
+
 /**
  * Compute the next activity state for an observed event.
  *

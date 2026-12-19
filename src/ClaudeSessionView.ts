@@ -108,6 +108,22 @@ export class ClaudeSessionView extends ItemView {
 		return 'terminal';
 	}
 
+	/**
+	 * Plain text for the public API: the visible screen, or the last `lines` lines of the
+	 * active buffer (scrollback included). Trailing blank lines are dropped.
+	 */
+	readScreenText(lines?: number): string {
+		if (!this.terminal) return '';
+		if (lines === undefined) return this.getVisibleTerminalText().replace(/\s+$/, '');
+		const buffer = this.terminal.buffer.active;
+		const out: string[] = [];
+		for (let index = 0; index < buffer.length; index++) {
+			out.push(buffer.getLine(index)?.translateToString(true) ?? '');
+		}
+		while (out.length > 0 && out[out.length - 1].trim() === '') out.pop();
+		return out.slice(-lines).join('\n');
+	}
+
 	/** Snapshot the active bottom screen so TUI cursor movement cannot leave stale raw lines. */
 	private getVisibleTerminalText(): string {
 		if (!this.terminal) return '';
@@ -466,7 +482,7 @@ export class ClaudeSessionView extends ItemView {
 				this.codexSessionId = launch.codexSessionId ?? null;
 			}
 			this.startSession(launch.startMode, { cwd: launch.cwd });
-			if (this.terminal) {
+			if (this.terminal && !launch.background) {
 				this.terminal.focus();
 			}
 			return;
@@ -658,7 +674,7 @@ export class ClaudeSessionView extends ItemView {
 		}
 	}
 
-	private updateHeaderText(title: string): void {
+	private updateHeaderText(title: string, source: 'observed' | 'default' = 'observed'): void {
 		// Titles reach here from both xterm's onTitleChange and the OscParser
 		// path; peel the activity prefix off in one place so tab/header text
 		// stays clean and the state lands on the session either way.
@@ -669,7 +685,8 @@ export class ClaudeSessionView extends ItemView {
 				this.sessionId,
 				state === 'working' ? 'osc-working'
 					: state === 'blocked' ? 'osc-blocked'
-						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle'
+						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle',
+				{ source }
 			);
 		}
 		const nextHeaderText = cleanTitle || this.headerText || 'Coding Session';
@@ -722,11 +739,11 @@ export class ClaudeSessionView extends ItemView {
 
 	private updateDefaultHeaderFromConfig(): void {
 		if (!this.tabLaunchConfig) {
-			this.updateHeaderText('Coding Session');
+			this.updateHeaderText('Coding Session', 'default');
 			return;
 		}
 		const cliLabel = this.plugin.sessionManager.getCliDisplayName(this.tabLaunchConfig.cliId);
-		this.updateHeaderText(`${cliLabel} Session`);
+		this.updateHeaderText(`${cliLabel} Session`, 'default');
 	}
 
 	private restartSession(startMode: StartMode = 'new'): void {

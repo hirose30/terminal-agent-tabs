@@ -1,3 +1,4 @@
+import type { ResolvedAgentKind } from './AgentProfile';
 import type { ChildProcess } from 'child_process';
 import type { Writable } from 'stream';
 import type { WriteStream } from 'fs';
@@ -68,6 +69,8 @@ export interface ExplicitTabLaunch {
 	resumeKey?: string;
 	/** Codex session id to resume (startMode 'continue'); absent = latest in cwd. */
 	codexSessionId?: string;
+	/** Opened behind the active tab: don't take keyboard focus when the session starts. */
+	background?: boolean;
 }
 
 /** Tab-open request handed from the plugin to the next session view (consumed in onOpen). */
@@ -85,8 +88,18 @@ export interface Session {
 	fontSize: number;
 	headerText: string;
 	status: SessionStatus;
+	agentKind: ResolvedAgentKind;
+	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
+	/** Excludes local input and generated headers, which can also change activity. */
+	agentSignalChangedAtMs?: number;
+	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
+	lastTurnEndedAt?: Date | null;
+	lastReply?: import('./PublicApi').PublicReply;
+	replyMode?: import('./LastReply').ReplyMode;
+	codexSessionsDir?: string;
+	codexRolloutPath?: string;
 	exitCode: number | null;
 	createdAt: Date;
 	cliId: string;

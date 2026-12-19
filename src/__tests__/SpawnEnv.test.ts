@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { isInheritedIdentityVar, scrubInheritedEnv } from '../SpawnEnv';
+import { isInheritedIdentityVar, scrubInheritedEnv, sessionEnv } from '../SpawnEnv';
+
+it('replaces inherited tab identity with the current session and vault after scrubbing', () => {
+	const parent = { TAT_SESSION_ID: 'old', TAT_VAULT: 'outer', PATH: '/bin' };
+	expect(sessionEnv(parent, 'new', 'Work Notes')).toEqual({
+		env: { TAT_SESSION_ID: 'new', TAT_VAULT: 'Work Notes', PATH: '/bin' },
+		removed: ['TAT_SESSION_ID', 'TAT_VAULT']
+	});
+});
 
 // Variables found in a Claude Code shell running under herdr in Ghostty (2026-11-16, #44).
 const AGENT_SHELL_ENV: NodeJS.ProcessEnv = {

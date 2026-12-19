@@ -5,7 +5,8 @@ import * as os from 'os';
 export interface CodexSessionMeta {
 	id: string;
 	cwd: string;
-	timestamp?: string;
+	startedMs: number;
+	writtenMs: number;
 	file: string;
 	mtimeMs: number;
 	size: number;
@@ -31,6 +32,61 @@ const DEFAULT_MAX_META_BYTES = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STAT_SKEW_MS = 2000;
 
+const START_WINDOW_MS = { before: 2000, after: 20_000 };
+const FIRST_WRITE_WINDOW_MS = { before: 5000, after: 20_000 };
+
+export interface CodexLaunch {
+	root: string;
+	realCwd: string;
+	spawnMs: number;
+	workingMs?: number;
+	enterMs?: number;
+	baseline: ReadonlySet<string>;
+}
+
+function qualifies(meta: CodexSessionMeta, launch: CodexLaunch): boolean {
+	const offset = meta.startedMs - launch.spawnMs;
+	if (launch.baseline.has(meta.id) || offset < -START_WINDOW_MS.before || offset > START_WINDOW_MS.after) return false;
+	// Enter covers a fast first prompt with no observable spinner. Before
+	// any input or activity only a file written near launch is eligible.
+	const reference = Math.max(launch.workingMs ?? launch.spawnMs, launch.enterMs ?? launch.spawnMs);
+	const delay = meta.writtenMs - reference;
+	return delay >= -FIRST_WRITE_WINDOW_MS.before && delay <= FIRST_WRITE_WINDOW_MS.after;
+}
+
+/** Resolve competing tabs before making a claim, independent of poll order. */
+function selectRollout(launch: CodexLaunch, files: CodexSessionMeta[], peers: CodexLaunch[]) {
+	const distance = (meta: CodexSessionMeta) => Math.abs(meta.startedMs - launch.spawnMs);
+	const candidates = files.filter(meta => qualifies(meta, launch)).sort((a, b) => distance(a) - distance(b));
+	const best = candidates[0];
+	if (!best || (candidates[1] && distance(best) === distance(candidates[1]))) return null;
+	const rivals = peers.filter(other => other !== launch && other.root === launch.root &&
+		other.realCwd === launch.realCwd && qualifies(best, other));
+	if (!rivals.length) return best;
+
+	// A launch-only poll must not take a neighbor's first prompt before its
+	// spinner callback runs. Wait for an observed turn when windows overlap.
+	if (rivals.some(other => Math.abs(best.startedMs - other.spawnMs) === distance(best))) return null;
+	// A startup spinner alone is weaker evidence than an actual prompt.
+	const prompted = rivals.filter(other => other.enterMs !== undefined);
+	if (launch.enterMs === undefined && (prompted.length || launch.workingMs === undefined)) return null;
+	const active = launch.enterMs !== undefined ? prompted : rivals.filter(other => other.workingMs !== undefined);
+	if (!active.length) return best;
+
+	// Startup latency may exceed the gap between spawns, so both tabs might
+	// prefer the same file. With a complete set, pairing in start order
+	// minimizes total squared start-time error without double-assigning a file.
+	const launches = [launch, ...active].sort((a, b) => a.spawnMs - b.spawnMs);
+	if (candidates.length !== launches.length) return null;
+	candidates.sort((a, b) => a.startedMs - b.startedMs);
+	for (let i = 0; i < launches.length; i++) {
+		if (!qualifies(candidates[i], launches[i])) return null;
+		if (i && (launches[i].spawnMs === launches[i - 1].spawnMs ||
+			candidates[i].startedMs === candidates[i - 1].startedMs)) return null;
+	}
+	return candidates[launches.indexOf(launch)];
+}
+
 export class CodexSessionCapture {
 	private readonly sessionsDir: string;
 	private readonly now: () => number;
@@ -51,6 +107,20 @@ export class CodexSessionCapture {
 		try { return fs.realpathSync(cwd); } catch { return cwd; }
 	}
 
+	/** Snapshot once before spawning. A late first prompt must reuse the original
+	 * metadata time and baseline, but check the current owners on every scan. */
+	prepareLaunch(cwd: string): CodexLaunch {
+		const realCwd = this.resolveRealCwd(cwd);
+		const baseline = this.snapshotRolloutIds(realCwd, this.now() - START_WINDOW_MS.before);
+		return { root: this.sessionsDir, realCwd, spawnMs: this.now(), baseline };
+	}
+
+	findForLaunch(launch: CodexLaunch, claimed: ReadonlySet<string>, peers: CodexLaunch[] = []) {
+		const files = this.findCandidateRollouts(launch.realCwd, launch.spawnMs - START_WINDOW_MS.before)
+			.filter(meta => !claimed.has(meta.id));
+		return selectRollout(launch, files, peers);
+	}
+
 	snapshotRolloutIds(realCwd: string, sinceMs: number): Set<string> {
 		return new Set(
 			this.findCandidateRollouts(realCwd, sinceMs)
@@ -64,10 +134,17 @@ export class CodexSessionCapture {
 		baselineIds: ReadonlySet<string>,
 		claimedIds: ReadonlySet<string>
 	): string | null {
-		const candidates = this.findCandidateRollouts(realCwd, sinceMs)
-			.filter((meta) => !baselineIds.has(meta.id) && !claimedIds.has(meta.id))
-			.sort((a, b) => this.metaTimeMs(a) - this.metaTimeMs(b));
-		return candidates[0]?.id ?? null;
+		return this.findForLaunch({
+			root: this.sessionsDir, realCwd, spawnMs: sinceMs, baseline: baselineIds
+		}, claimedIds)?.id ?? null;
+	}
+
+	/** Reuse the exact file whose metadata identified a newly captured session. */
+	capturedFile(id: string): string | undefined {
+		for (const { meta } of this.metaCache.values()) {
+			if (meta?.id === id) return meta.file;
+		}
+		return undefined;
 	}
 
 	private sessionsRoot(): string {
@@ -81,8 +158,7 @@ export class CodexSessionCapture {
 			const meta = this.readCodexSessionMeta(file);
 			if (!meta?.id || !meta.cwd) continue;
 			if (this.resolveRealCwd(meta.cwd) !== realCwd) continue;
-			const ts = Date.parse(meta.timestamp ?? '');
-			if (!Number.isFinite(ts) || ts < sinceMs) continue;
+			if (meta.startedMs < sinceMs) continue;
 			result.push(meta);
 		}
 		return result;
@@ -131,11 +207,6 @@ export class CodexSessionCapture {
 		return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 	}
 
-	private metaTimeMs(meta: CodexSessionMeta): number {
-		const parsed = Date.parse(meta.timestamp ?? '');
-		return Number.isFinite(parsed) ? parsed : meta.mtimeMs;
-	}
-
 	private readCodexSessionMeta(file: string): CodexSessionMeta | null {
 		let stat: fs.Stats;
 		try {
@@ -182,11 +253,14 @@ export class CodexSessionCapture {
 			const p = obj.payload;
 			const id = typeof p.id === 'string' ? p.id : '';
 			const cwd = typeof p.cwd === 'string' ? p.cwd : '';
-			if (!id || !cwd) return null;
+			const startedMs = typeof p.timestamp === 'string' ? Date.parse(p.timestamp) : NaN;
+			const writtenMs = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
+			if (!id || !cwd || !Number.isFinite(startedMs) || !Number.isFinite(writtenMs)) return null;
 			return {
 				id,
 				cwd,
-				timestamp: typeof p.timestamp === 'string' ? p.timestamp : obj.timestamp,
+				startedMs,
+				writtenMs,
 				file,
 				mtimeMs: stat.mtimeMs,
 				size: stat.size

@@ -6,6 +6,7 @@ import {
 	SessionManager,
 	SPECIAL_CLI_ID_DEFAULT_SHELL
 } from './SessionManager';
+import { resolveAgentKind } from './AgentProfile';
 import { NotificationStore } from './NotificationStore';
 import { OutputMonitor } from './OutputMonitor';
 import { HookEventMonitor, resolveHookSessionId } from './HookEventMonitor';
@@ -32,6 +33,7 @@ import {
 	type ResolvedCreateSession,
 	type TerminalAgentTabsApi
 } from './PublicApi';
+import { registerCliCommands, type CliRegistrar } from './CliCommands';
 
 /** How long api.createSession() waits for the new tab's session to register. */
 const API_SESSION_START_TIMEOUT_MS = 10000;
@@ -72,6 +74,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	// Serializes API-driven tab opens: the pending-launch slot is consumed by the next
 	// view's onOpen, so back-to-back opens must not overwrite each other's slot.
 	private tabOpenQueue: Promise<void> = Promise.resolve();
+	// Who opened each API session (createSession's openedBy). In memory only.
+	private sessionOpeners = new Map<string, string>();
 
 	async onload() {
 		await this.loadSettings();
@@ -83,8 +87,31 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 			openSession: (request) => this.openApiSession(request),
 			getSession: (sessionId) => this.sessionManager.getSession(sessionId),
 			writeToSession: (sessionId, text) => this.sessionManager.writeToSession(sessionId, text),
-			markUserInput: (sessionId) => this.sessionManager.updateSessionActivity(sessionId, 'user-input')
+			markUserInput: (sessionId) => this.sessionManager.updateSessionActivity(sessionId, 'user-input'),
+			getOpenedBy: (sessionId) => this.sessionOpeners.get(sessionId) ?? null,
+			getLastReply: (sessionId) => this.sessionManager.getLastReply(sessionId),
+			readScreen: (sessionId, lines) => {
+				const view = this.findSessionView(sessionId);
+				return view ? view.readScreenText(lines) : null;
+			},
+			closeSession: (sessionId) => this.closeSessionTab(sessionId),
+			delay: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 		});
+		// `obsidian terminal-agent-tabs:<action>` commands. registerCliHandler exists only on
+		// Obsidian 1.12.2+ (minAppVersion is lower), so look it up instead of assuming it.
+		const cliHost = this as unknown as { registerCliHandler?: CliRegistrar };
+		registerCliCommands(
+			typeof cliHost.registerCliHandler === 'function'
+				? (command, description, flags, handler) => cliHost.registerCliHandler?.(command, description, flags, handler)
+				: undefined,
+			{
+				api: this.api,
+				agentSignalChangedAt: (id) => this.sessionManager.getSession(id)?.agentSignalChangedAtMs,
+				replyMode: (id) => this.sessionManager.getReplyMode(id),
+				now: () => Date.now(),
+				sleep: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+			}
+		);
 		ensureEmbeddedResources(this.sessionManager.getPluginDir());
 		// Phase 4: drop scrollback files from tabs closed long ago (recent ones survive for restore).
 		this.sessionManager.pruneScrollback(14 * 24 * 60 * 60 * 1000);
@@ -429,7 +456,9 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		if (targetSessionId) {
 			const activityEvent = hookActivityEvent(event.notificationType, event.rawNotificationType);
 			if (activityEvent) {
-				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent);
+				// Never attach reply text to a heuristic fallback tab.
+				const reply = targetSessionId === event.tatSessionId ? event.lastAssistantMessage : undefined;
+				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent, { reply, loggedAtMs: event.loggedAtMs });
 			}
 		}
 
@@ -557,6 +586,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				const config: TabLaunchConfig = { cliId: profile.id, additionalArgs: [] };
 				return {
 					id: profile.id,
+					name: profile.displayName,
+					agentKind: resolveAgentKind(profile),
 					resumeStrategy: manager.getResumeStrategy(config),
 					supportsResume: manager.isResumeSupportedForConfig(config)
 				};
@@ -573,10 +604,56 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		};
 	}
 
+	private findSessionView(sessionId: string): ClaudeSessionView | null {
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDE_SESSION)) {
+			if (leaf.view instanceof ClaudeSessionView && leaf.view.sessionId === sessionId) {
+				return leaf.view;
+			}
+		}
+		return null;
+	}
+
 	/**
-	 * Open a focused session tab with exactly the validated request's parameters and
-	 * resolve once its session is registered. The session id is assigned here (and handed
-	 * to the view through the pending slot) so we know what to wait for.
+	 * Close a session's tab for the API without moving the user: detaching a leaf can
+	 * activate a neighbor (which may also wake a restored tab that hadn't started), so
+	 * put the previously active leaf back when the closed tab wasn't the active one.
+	 */
+	private closeSessionTab(sessionId: string): boolean {
+		const view = this.findSessionView(sessionId);
+		if (!view) return false;
+		const workspace = this.app.workspace;
+		const target = view.leaf;
+		const previous = workspace.getMostRecentLeaf();
+		target.detach();
+		if (previous && previous !== target && workspace.getMostRecentLeaf() !== previous) {
+			workspace.setActiveLeaf(previous, { focus: false });
+		}
+		this.sessionOpeners.delete(sessionId);
+		return true;
+	}
+
+	/**
+	 * Create a tab leaf for an API open. Foreground: a new tab like the "New session tab"
+	 * command. Background: a tab appended to the most recent tab group, with the previously
+	 * active leaf re-activated in the same tick so the user's view and focus don't move.
+	 */
+	private createApiLeaf(background: boolean): WorkspaceLeaf {
+		const workspace = this.app.workspace;
+		if (!background) return workspace.getLeaf('tab');
+		const anchor = workspace.getMostRecentLeaf();
+		const parent = anchor?.parent;
+		if (!anchor || !parent) return workspace.getLeaf('tab');
+		// `children` is not in the public typings, but every tab group has it; append at the end.
+		const siblings = (parent as unknown as { children?: unknown[] }).children;
+		const leaf = workspace.createLeafInParent(parent, siblings ? siblings.length : 0);
+		workspace.setActiveLeaf(anchor, { focus: true });
+		return leaf;
+	}
+
+	/**
+	 * Open a session tab with exactly the validated request's parameters and resolve
+	 * once its session is registered. The session id is assigned here (and handed to the
+	 * view through the pending slot) so we know what to wait for.
 	 */
 	private openApiSession(request: ResolvedCreateSession): Promise<Session> {
 		const sessionId = crypto.randomUUID();
@@ -588,20 +665,22 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				cwd: request.cwd,
 				startMode: request.startMode === 'resume' ? 'continue' : 'new',
 				resumeKey: request.resumeKey,
-				codexSessionId: request.codexSessionId
+				codexSessionId: request.codexSessionId,
+				background: request.background
 			}
 		};
+		if (request.openedBy) this.sessionOpeners.set(sessionId, request.openedBy);
 
 		const open = async (): Promise<void> => {
 			this.pendingLaunch = pending;
 			try {
-				const leaf = this.app.workspace.getLeaf('tab');
+				const leaf = this.createApiLeaf(request.background);
 				await leaf.setViewState({
 					type: VIEW_TYPE_CLAUDE_SESSION,
 					state: { initialLaunchConfig: config },
-					active: true
+					active: !request.background
 				});
-				void this.app.workspace.revealLeaf(leaf);
+				if (!request.background) void this.app.workspace.revealLeaf(leaf);
 			} finally {
 				// If no view consumed the slot, don't let the next user-opened tab inherit it.
 				if (this.pendingLaunch === pending) this.pendingLaunch = null;
@@ -618,6 +697,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				settled = true;
 				window.clearInterval(poll);
 				unsubscribe();
+				if (!this.sessionManager.getSession(sessionId)) this.sessionOpeners.delete(sessionId);
 				finish();
 			};
 			const check = (): void => {

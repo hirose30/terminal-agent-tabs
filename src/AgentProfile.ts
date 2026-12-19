@@ -1,7 +1,7 @@
 import * as path from 'path';
 import type { CliProfile, ResumeStrategy } from './types';
 
-type ResolvedAgentKind = 'claude' | 'codex' | 'none';
+export type ResolvedAgentKind = 'claude' | 'codex' | 'none';
 
 function executableName(profile: CliProfile): string {
 	return path.win32.basename(profile.executablePath).toLowerCase().replace(/\.exe$/, '');
