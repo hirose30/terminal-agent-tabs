@@ -1,3 +1,4 @@
+import type { ResolvedAgentKind } from './AgentProfile';
 import type { ChildProcess } from 'child_process';
 import type { Writable } from 'stream';
 import type { WriteStream } from 'fs';
@@ -87,6 +88,8 @@ export interface Session {
 	fontSize: number;
 	headerText: string;
 	status: SessionStatus;
+	agentKind: ResolvedAgentKind;
+	readyTimeMs?: number;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
 	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */

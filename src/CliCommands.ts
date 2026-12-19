@@ -26,6 +26,9 @@ export const CLI_COMMAND_PREFIX = 'terminal-agent-tabs';
 export const WAIT_DEFAULT_TIMEOUT_MS = 60_000;
 export const WAIT_MAX_TIMEOUT_MS = 85_000;
 export const WAIT_POLL_MS = 250;
+export const NEW_READY_TIMEOUT_MS = 30_000;
+export const SUBMIT_CONFIRM_MS = 5000;
+export const SUBMIT_POLL_MS = 200;
 
 export interface CliError {
 	code: string;
@@ -135,6 +138,9 @@ export function checkControl(
 			message: `this tab was opened by ${owner}, not by "${caller}"; pass force to act anyway`,
 		};
 	}
+	if (options.refuseWhileWorking && !options.force && target.agentKind !== 'none' && target.agentReadyAt === null) {
+		return { code: 'not_ready', message: 'the agent is still starting; wait until=ready first' };
+	}
 	if (options.refuseWhileWorking && !options.force && target.agentActivity === 'working') {
 		return { code: 'busy', message: 'the agent in this tab is working; wait for it first, or pass force' };
 	}
@@ -149,8 +155,36 @@ export function checkControl(
 export function isWaitSettled(target: PublicSessionInfo, sinceMs: number | undefined): boolean {
 	if (target.agentActivity === 'working') return false;
 	if (sinceMs === undefined) return true;
+	return hasActivityAfter(target, sinceMs);
+}
+
+function hasActivityAfter(target: PublicSessionInfo, sinceMs: number): boolean {
 	const after = (iso: string | null): boolean => iso !== null && Date.parse(iso) > sinceMs;
 	return after(target.agentActivityChangedAt) || after(target.lastTurnEndedAt);
+}
+
+async function waitForReady(ctx: CliContext, id: string, timeout: number) {
+	const start = ctx.now();
+	for (;;) {
+		const session = findSession(ctx.api, id);
+		if (!session) return null;
+		const waitedMs = ctx.now() - start;
+		const ready = session.agentReadyAt !== null;
+		if (ready || session.agentKind === 'none' || waitedMs >= timeout) return { session, ready, waitedMs };
+		await ctx.sleep(Math.min(WAIT_POLL_MS, timeout - waitedMs));
+	}
+}
+
+async function confirmSubmission(ctx: CliContext, id: string, sentMs: number): Promise<boolean> {
+	const deadline = sentMs + SUBMIT_CONFIRM_MS;
+	for (;;) {
+		const session = findSession(ctx.api, id);
+		if (!session) return false;
+		if (hasActivityAfter(session, sentMs)) return true;
+		const remaining = deadline - ctx.now();
+		if (remaining <= 0) return false;
+		await ctx.sleep(Math.min(SUBMIT_POLL_MS, remaining));
+	}
 }
 
 // --- handlers ---------------------------------------------------------------
@@ -161,30 +195,45 @@ export function handleList(api: TerminalAgentTabsApi): string {
 
 export async function handleNew(ctx: CliContext, params: CliData): Promise<string> {
 	const caller = callerFlag(params);
+	const ready = boolFlag(params, 'ready');
+	const timeout = ready ? intFlag(params, 'timeout', 0, WAIT_MAX_TIMEOUT_MS) : undefined;
+	if (ready && params.timeout !== undefined && timeout === undefined) {
+		throw new CliInputError('missing_flag', 'timeout=<value> is required');
+	}
 	const session = await ctx.api.createSession({
 		cliId: stringFlag(params, 'profile'),
 		cwd: stringFlag(params, 'cwd'),
 		background: !boolFlag(params, 'foreground'),
 		openedBy: caller,
 	});
-	return cliOk({ session });
+	if (!ready) return cliOk({ session });
+	const result = await waitForReady(ctx, session.sessionId, timeout ?? NEW_READY_TIMEOUT_MS);
+	if (!result) return cliError('not_found', 'the new tab exited before it was ready');
+	return cliOk({ session: result.session, ready: result.ready });
 }
 
 export async function handleSend(ctx: CliContext, params: CliData): Promise<string> {
 	const caller = callerFlag(params);
 	const id = stringFlag(params, 'id', true);
 	const text = unescapeText(stringFlag(params, 'text', true));
-	const refusal = checkControl(caller, findSession(ctx.api, id), {
+	const target = findSession(ctx.api, id);
+	const refusal = checkControl(caller, target, {
 		force: boolFlag(params, 'force'),
 		refuseWhileWorking: true,
 	});
 	if (refusal) return cliError(refusal.code, refusal.message);
-	const sent = boolFlag(params, 'noenter')
+	const noenter = boolFlag(params, 'noenter');
+	const sent = noenter
 		? ctx.api.sendInput(id, text)
 		: await ctx.api.sendMessage(id, text);
-	const sentAt = new Date(ctx.now()).toISOString();
+	const sentMs = ctx.now();
+	const sentAt = new Date(sentMs).toISOString();
 	if (!sent) return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
-	return cliOk({ sessionId: id, sentAt });
+	const submitted = noenter || target?.agentKind === 'none' ? null : await confirmSubmission(ctx, id, sentMs);
+	if (submitted === false) {
+		return cliError('not_submitted', 'the text may still be in the input box; read the screen and, if needed, press Enter with send key=enter instead of sending the text again');
+	}
+	return cliOk({ sessionId: id, sentAt, submitted });
 }
 
 export function handleRead(ctx: CliContext, params: CliData): string {
@@ -198,12 +247,21 @@ export function handleRead(ctx: CliContext, params: CliData): string {
 
 export async function handleWait(ctx: CliContext, params: CliData): Promise<string> {
 	const id = stringFlag(params, 'id', true);
+	const until = params.until === undefined ? 'settled' : stringFlag(params, 'until', true);
+	if (until !== 'settled' && until !== 'ready') throw new CliInputError('bad_flag', 'until must be settled or ready');
 	const since = stringFlag(params, 'since');
 	const sinceMs = since === undefined ? undefined : Date.parse(since);
 	if (sinceMs !== undefined && Number.isNaN(sinceMs)) {
 		throw new CliInputError('bad_flag', 'since must be an ISO 8601 time (use sentAt from send)');
 	}
 	const timeout = intFlag(params, 'timeout', 0, WAIT_MAX_TIMEOUT_MS) ?? WAIT_DEFAULT_TIMEOUT_MS;
+	if (until === 'ready') {
+		const result = await waitForReady(ctx, id, timeout);
+		if (!result) return cliError('not_found', 'no open tab with that id (it may have exited)');
+		const { session, ready, waitedMs } = result;
+		if (session.agentKind === 'none') return cliError('ready_unknown', 'this tab does not report agent readiness');
+		return cliOk({ sessionId: id, settled: ready, agentActivity: session.agentActivity, waitedMs });
+	}
 	const startedAt = ctx.now();
 	for (;;) {
 		const target = findSession(ctx.api, id);
@@ -255,6 +313,8 @@ export const CLI_COMMANDS: CliCommandSpec[] = [
 			caller: CALLER_FLAG,
 			profile: { value: '<profileId>', description: 'CLI profile id (default: the default profile)' },
 			cwd: { value: '<absolute path>', description: 'Directory to start in (default: vault root)' },
+			ready: { description: 'Wait for agent readiness after opening' },
+			timeout: { value: '<ms>', description: 'Readiness timeout in ms (default 30000, max 85000)' },
 			foreground: { description: 'Switch to the new tab instead of opening it behind the active one' },
 		},
 		handler: handleNew,
@@ -267,7 +327,7 @@ export const CLI_COMMANDS: CliCommandSpec[] = [
 			id: ID_FLAG,
 			text: { value: '<text>', description: 'Text to type (\\n for newline, \\t for tab)', required: true },
 			noenter: { description: 'Type the text without pressing Enter' },
-			force: { description: 'Allow a tab you did not open, or one that is working' },
+			force: { description: 'Allow a tab you did not open, or one that is starting or working' },
 		},
 		handler: handleSend,
 	},
@@ -282,9 +342,10 @@ export const CLI_COMMANDS: CliCommandSpec[] = [
 	},
 	{
 		action: 'wait',
-		description: 'Wait until a tab\'s agent is not working (max 85 s per call)',
+		description: 'Wait until a tab\'s agent settles or is ready (max 85 s per call)',
 		flags: {
 			id: ID_FLAG,
+			until: { value: '<settled|ready>', description: 'Wait for a turn to settle (default) or for startup' },
 			since: { value: '<ISO time>', description: 'Only settle on a state change after this time (sentAt from send)' },
 			timeout: { value: '<ms>', description: 'Give up after this many ms (default 60000, max 85000)' },
 		},

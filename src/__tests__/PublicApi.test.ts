@@ -25,6 +25,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		fontSize: 14,
 		headerText: 'My task',
 		status: 'running',
+		agentKind: 'claude',
 		agentActivity: 'idle',
 		agentActivityChangedAt: new Date('2026-10-12T08:00:05.000Z'),
 		exitCode: null,
@@ -80,6 +81,8 @@ describe('toPublicSessionInfo', () => {
 			sessionId: 'sess-1',
 			cliId: 'claude',
 			status: 'running',
+			agentKind: 'claude',
+			agentReadyAt: null,
 			agentActivity: 'idle',
 			agentActivityChangedAt: '2026-10-12T08:00:05.000Z',
 			lastTurnEndedAt: null,
@@ -100,6 +103,8 @@ describe('toPublicSessionInfo', () => {
 		expect(Object.keys(info).sort()).toEqual([
 			'agentActivity',
 			'agentActivityChangedAt',
+			'agentKind',
+			'agentReadyAt',
 			'cliId',
 			'createdAt',
 			'cwd',
@@ -110,6 +115,12 @@ describe('toPublicSessionInfo', () => {
 			'status',
 			'title'
 		]);
+	});
+
+	it('exposes the first ready time for a custom agent profile', () => {
+		const readyTimeMs = Date.parse('2026-10-12T08:00:06.000Z');
+		const session = makeSession({ cliId: 'custom', agentKind: 'codex', readyTimeMs });
+		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind: 'codex', agentReadyAt: '2026-10-12T08:00:06.000Z' });
 	});
 
 	it('maps the last turn end time', () => {

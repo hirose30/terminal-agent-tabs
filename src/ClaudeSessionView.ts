@@ -674,7 +674,7 @@ export class ClaudeSessionView extends ItemView {
 		}
 	}
 
-	private updateHeaderText(title: string): void {
+	private updateHeaderText(title: string, source: 'observed' | 'default' = 'observed'): void {
 		// Titles reach here from both xterm's onTitleChange and the OscParser
 		// path; peel the activity prefix off in one place so tab/header text
 		// stays clean and the state lands on the session either way.
@@ -685,7 +685,8 @@ export class ClaudeSessionView extends ItemView {
 				this.sessionId,
 				state === 'working' ? 'osc-working'
 					: state === 'blocked' ? 'osc-blocked'
-						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle'
+						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle',
+				source
 			);
 		}
 		const nextHeaderText = cleanTitle || this.headerText || 'Coding Session';
@@ -738,11 +739,11 @@ export class ClaudeSessionView extends ItemView {
 
 	private updateDefaultHeaderFromConfig(): void {
 		if (!this.tabLaunchConfig) {
-			this.updateHeaderText('Coding Session');
+			this.updateHeaderText('Coding Session', 'default');
 			return;
 		}
 		const cliLabel = this.plugin.sessionManager.getCliDisplayName(this.tabLaunchConfig.cliId);
-		this.updateHeaderText(`${cliLabel} Session`);
+		this.updateHeaderText(`${cliLabel} Session`, 'default');
 	}
 
 	private restartSession(startMode: StartMode = 'new'): void {

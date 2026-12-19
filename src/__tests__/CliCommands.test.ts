@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	CLI_COMMAND_PREFIX,
 	CLI_COMMANDS,
+	SUBMIT_CONFIRM_MS,
+	SUBMIT_POLL_MS,
 	WAIT_DEFAULT_TIMEOUT_MS,
 	WAIT_POLL_MS,
 	checkControl,
@@ -25,6 +27,8 @@ function info(overrides: Partial<PublicSessionInfo> = {}): PublicSessionInfo {
 	return {
 		sessionId: 'child',
 		cliId: 'claude',
+		agentKind: 'claude',
+		agentReadyAt: '2026-11-26T00:00:00.000Z',
 		status: 'running',
 		agentActivity: 'idle',
 		agentActivityChangedAt: '2026-11-26T00:00:00.000Z',
@@ -186,15 +190,22 @@ describe('handleSend', () => {
 			return unblock();
 		});
 		api.mocks.sendInput.mockImplementation(unblock);
+		const enterAt = new Date(ctx.now() + 300).toISOString();
+		const tick = ctx.sleep;
+		if (!noenter) ctx.sleep = async ms => {
+			await tick(ms);
+			target.agentActivity = 'working';
+			target.agentActivityChangedAt = new Date(ctx.now()).toISOString();
+		};
 		// The mocks stand in for the write that clears the blocked state.
 		const sent = parse(await handleSend(ctx, {
 			caller: 'parent', id: 'child', text: 'y', noenter: String(noenter),
 		}));
-		expect(sent).toEqual({ ok: true, sessionId: 'child', sentAt: target.agentActivityChangedAt });
+		expect(sent).toEqual({ ok: true, sessionId: 'child', sentAt: enterAt, submitted: noenter ? null : true });
 		const since = sent.sentAt as string;
 		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '0' })).settled).toBe(false);
 
-		const advance = ctx.sleep;
+		const advance = tick;
 		let polls = 0;
 		ctx.sleep = async (ms) => {
 			await advance(ms);
@@ -209,11 +220,19 @@ describe('handleSend', () => {
 	});
 
 	it('sends the unescaped text with Enter and returns sentAt', async () => {
-		const api = fakeApi([info()]);
+		const target = info();
+		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
+		const sentAt = new Date(ctx.now()).toISOString();
+		const advance = ctx.sleep;
+		ctx.sleep = async ms => {
+			await advance(ms);
+			target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
+		};
 		const out = parse(await handleSend(ctx, { caller: 'parent', id: 'child', text: 'hi\\nthere' }));
 		expect(api.mocks.sendMessage).toHaveBeenCalledWith('child', 'hi\nthere');
-		expect(out).toEqual({ ok: true, sessionId: 'child', sentAt: new Date(ctx.clock.t).toISOString() });
+		expect(out).toEqual({ ok: true, sessionId: 'child', sentAt, submitted: true });
+		expect(ctx.now()).toBe(Date.parse(sentAt) + SUBMIT_POLL_MS);
 	});
 
 	it('types without Enter when noenter is given', async () => {
@@ -335,5 +354,91 @@ describe('registerCliCommands', () => {
 		expect(registerCliCommands(register, ctxOver(fakeApi()))).toBe(CLI_COMMANDS.length);
 		const ids = register.mock.calls.map((call) => call[0] as string);
 		expect(ids).toEqual(['list', 'new', 'send', 'read', 'wait', 'close'].map((a) => `${CLI_COMMAND_PREFIX}:${a}`));
+	});
+});
+
+describe('startup and submission', () => {
+	const send = { caller: 'parent', id: 'child', text: 'task' };
+
+	it.each(['claude', 'codex'] as const)('gates a custom %s profile unless forced', async agentKind => {
+		const api = fakeApi([info({ agentKind, cliId: 'custom', agentReadyAt: null })]);
+		const ctx = ctxOver(api);
+		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: false, error: { code: 'not_ready' } });
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+		expect(parse(await handleSend(ctx, { ...send, force: 'true', noenter: 'true' }))).toMatchObject({ ok: true, submitted: null });
+	});
+
+	it('does not confirm equal timestamps or retry the text', async () => {
+		const target = info({ agentKind: 'codex' });
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		const start = ctx.now();
+		target.lastTurnEndedAt = target.agentActivityChangedAt = new Date(start).toISOString();
+		expect(parse(await handleSend(ctx, send))).toMatchObject({
+			ok: false, error: { code: 'not_submitted', message: expect.stringContaining('send key=enter') },
+		});
+		expect(ctx.now() - start).toBe(SUBMIT_CONFIRM_MS);
+		expect(api.mocks.sendMessage).toHaveBeenCalledTimes(1);
+	});
+
+	it('skips readiness and confirmation for other kinds', async () => {
+		const ctx = ctxOver(fakeApi([info({ agentKind: 'none', agentReadyAt: null })]));
+		const start = ctx.now();
+		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: true, submitted: null });
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toMatchObject({ ok: false, error: { code: 'ready_unknown' } });
+		expect(parse(await handleNew(ctx, { caller: 'parent', ready: 'true' }))).toMatchObject({ ok: true, ready: false });
+		expect(ctx.now()).toBe(start);
+	});
+
+	it.each(['new', 'wait'])('refreshes a starting tab for %s even while activity is unknown', async action => {
+		const target = info({ agentActivity: 'unknown', agentReadyAt: null });
+		const ctx = ctxOver(fakeApi([target]));
+		const advance = ctx.sleep;
+		ctx.sleep = async ms => {
+			await advance(ms);
+			target.agentActivity = 'working';
+			target.agentReadyAt = new Date(ctx.now()).toISOString();
+		};
+		if (action === 'new') {
+			expect(parse(await handleNew(ctx, { caller: 'parent', ready: 'true' }))).toEqual({ ok: true, session: target, ready: true });
+		} else {
+			expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toEqual({
+				ok: true, sessionId: 'child', settled: true, agentActivity: 'working', waitedMs: WAIT_POLL_MS,
+			});
+		}
+	});
+
+	it('does not mistake early idle for readiness and honors timeouts', async () => {
+		const target = info({ agentKind: 'codex', agentReadyAt: null });
+		const ctx = ctxOver(fakeApi([target]));
+		const start = ctx.now();
+		expect(parse(await handleNew(ctx, { caller: 'parent', ready: 'true' }))).toEqual({ ok: true, session: target, ready: false });
+		expect(ctx.now() - start).toBe(30000);
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready', timeout: '50' }))).toMatchObject({ settled: false, waitedMs: 50 });
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'settled' }))).toMatchObject({ settled: true });
+	});
+
+	it.each(['true', ''])('returns JSON for missing values (%s) without host enforcement', async value => {
+		const api = fakeApi();
+		const ctx = ctxOver(api);
+		const open = CLI_COMMANDS.find(c => c.action === 'new') as CliCommandSpec;
+		const wait = CLI_COMMANDS.find(c => c.action === 'wait') as CliCommandSpec;
+		for (const flag of [open.flags?.ready, open.flags?.timeout, wait.flags?.until]) {
+			expect(flag).toBeDefined();
+			expect(flag?.required).not.toBe(true);
+		}
+		expect(parse(await wrapCliHandler(ctx, open)({ caller: 'parent', ready: 'true', timeout: value })))
+			.toEqual({ ok: false, error: { code: 'missing_flag', message: 'timeout=<value> is required' } });
+		expect(api.mocks.createSession).not.toHaveBeenCalled();
+		expect(parse(await wrapCliHandler(ctx, wait)({ id: 'child', until: value })))
+			.toEqual({ ok: false, error: { code: 'missing_flag', message: 'until=<value> is required' } });
+	});
+
+	it('validates flags before opening or polling', async () => {
+		const api = fakeApi();
+		const ctx = ctxOver(api);
+		await expect(handleNew(ctx, { caller: 'parent', ready: 'true', timeout: '85001' })).rejects.toMatchObject({ code: 'bad_flag' });
+		expect(api.mocks.createSession).not.toHaveBeenCalled();
+		await expect(handleWait(ctx, { id: 'child', until: 'idle' })).rejects.toMatchObject({ code: 'bad_flag' });
 	});
 });

@@ -150,6 +150,8 @@ Example output (formatted):
     "sessionId": "97b0d7b8-2169-429b-8a75-b8a08bc14189",
     "cliId": "claude",
     "status": "running",
+    "agentKind": "claude",
+    "agentReadyAt": "2026-10-12T07:55:03.000Z",
     "agentActivity": "blocked",
     "agentActivityChangedAt": "2026-10-12T08:01:12.345Z",
     "lastTurnEndedAt": "2026-10-12T07:58:40.120Z",
@@ -169,6 +171,8 @@ Example output (formatted):
 | `sessionId` | `string` | Unique id of the tab's session. It stays the same across in-place restarts of the tab, but a new id is assigned when Obsidian restarts. Also available inside the session as `$TAT_SESSION_ID`. |
 | `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
 | `status` | `"running" \| "exited" \| "error"` | Process liveness. `error` = the CLI failed to start. A session is removed from the list once its process exits, while its tab stays open until restarted or closed. So `exited` is normally not observed. |
+| `agentKind` | `"claude" \| "codex" \| "none"` | Agent kind resolved from the profile at launch. Custom profile IDs can also run Claude Code or Codex. |
+| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for kind `none`. An idle title followed by one second without terminal output qualifies. Working, blocked or a Stop hook qualifies immediately. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
 | `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
 | `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop hook), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
@@ -221,6 +225,8 @@ api.sendInput(id, "\r");
 
 `sendMessage(sessionId, text)` does this for you. It types `text`, waits 300 ms, presses Enter, and resolves `true`. It resolves `false` and writes nothing if the session doesn't exist or is no longer running. An empty `text` throws.
 
+For Claude Code and Codex, poll `listSessions()` for `agentReadyAt` before the first prompt. The direct API reports whether it wrote the input. The [CLI commands](#cli-commands) add startup waiting (`new ready` or `wait until=ready`), a `not_ready` guard and submission checks (`submitted` or `not_submitted`).
+
 Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent doesn't type into its own tab.
 
 ### Reading the screen
@@ -256,32 +262,34 @@ Every command prints one line of JSON: `{"ok":true,...}` on success, or `{"ok":f
 | Command | Flags | Result |
 |---------|-------|--------|
 | `list` | — | `apiVersion` and `sessions` (an array of [`PublicSessionInfo`](#publicsessioninfo-fields)). |
-| `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground` | `session`: the new tab. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
-| `send` | `caller=`, `id=`, `text=` (all required), `noenter`, `force` | `sessionId` and `sentAt`. Types `text` and presses Enter, like `sendMessage()`. With `noenter`, it only types. In `text`, `\n` is a newline, `\t` a tab and `\\` a backslash. |
+| `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground`, `ready`, `timeout=<ms>` | `session` for the new tab, plus `ready` when requested. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
+| `send` | `caller=`, `id=`, `text=` (all required), `noenter`, `force` | `sessionId`, `sentAt` and `submitted`. Types `text` and presses Enter, like `sendMessage()`. With `noenter`, it only types. In `text`, `\n` is a newline, `\t` a tab and `\\` a backslash. |
 | `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. |
-| `wait` | `id=` (required), `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
+| `wait` | `id=` (required), `until=settled` or `until=ready`, `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
 | `close` | `caller=`, `id=` (both required), `force` | `sessionId` and `closed`. |
 
 `caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` takes no `caller` and can read any tab because it changes nothing.
 
-`wait` returns as soon as the tab's agent is not `working`. With `since`, it also requires a state change or a finished turn after that time. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
+Use `new ... ready` before the first send. It returns a refreshed session and `ready: true` once `agentReadyAt` is set. It returns `ready: false` on timeout (default 30000 ms, maximum 85000) or immediately for unsupported kinds. To keep waiting or check an existing tab, use `wait id=<id> until=ready`. Check `settled` for the result. This mode accepts `unknown` during startup, ignores the `since` threshold and reports `ready_unknown` for unsupported kinds. Readiness persists through later turns. A startup notice can still cover the prompt.
+
+For Claude Code and Codex, `send` returns `not_ready` during startup unless you pass `force`. After Enter it waits up to five seconds for an activity change or a turn end later than `sentAt`. A confirmed send returns `submitted: true`. For `noenter` or other kinds it skips confirmation and returns `submitted: null`. If you get `not_submitted`, use `read` to check the screen. If the text is still in the input box, press Enter with `send key=enter`. Resending the text could duplicate the prompt.
+
+`wait` (default `until=settled`) returns as soon as the tab's agent is not `working`. With `since`, it also requires a state change or a finished turn after that time. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
 
 A full round trip from inside a tab:
 
 ```sh
-obsidian vault=MyVault terminal-agent-tabs:new caller="$TAT_SESSION_ID" profile=claude cwd=/Users/me/repo
-# {"ok":true,"session":{"sessionId":"<id>",...,"openedBy":"<your TAT_SESSION_ID>"}}
+obsidian vault=MyVault terminal-agent-tabs:new caller="$TAT_SESSION_ID" profile=claude cwd=/Users/me/repo ready
+# {"ok":true,"session":{"sessionId":"<id>",...,"openedBy":"<your TAT_SESSION_ID>"},"ready":true}
 obsidian vault=MyVault terminal-agent-tabs:send caller="$TAT_SESSION_ID" id=<id> text="Run the tests and list the failures"
-# {"ok":true,"sessionId":"<id>","sentAt":"2026-11-29T01:02:03.000Z"}
+# {"ok":true,"sessionId":"<id>","sentAt":"2026-11-29T01:02:03.000Z","submitted":true}
 obsidian vault=MyVault terminal-agent-tabs:wait id=<id> since=2026-11-29T01:02:03.000Z
 # {"ok":true,"sessionId":"<id>","settled":true,"agentActivity":"idle","waitedMs":41250}
 obsidian vault=MyVault terminal-agent-tabs:read id=<id> lines=200
 obsidian vault=MyVault terminal-agent-tabs:close caller="$TAT_SESSION_ID" id=<id>
 ```
 
-A new agent tab takes a few seconds to start. Use `read` to check that its prompt is up before the first `send`.
-
-Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `not_accepting_input`, `activity_unknown`, and `failed` for anything else.
+Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, and `failed` for anything else.
 
 ### Security
 

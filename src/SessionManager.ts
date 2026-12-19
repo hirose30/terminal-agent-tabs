@@ -8,6 +8,7 @@ import { FileSystemAdapter, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
+import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import { CodexSessionCapture } from './CodexSessionCapture';
 import { countBlockedSessions, nextAgentActivity } from './AgentActivity';
@@ -618,6 +619,7 @@ export class SessionManager {
 				fontSize: this.plugin.settings.defaultFontSize,
 				headerText: defaultHeader,
 				status: 'error',
+				agentKind: resolveAgentKind(profile),
 				agentActivity: 'unknown',
 				agentActivityChangedAt: null,
 				exitCode: null,
@@ -641,6 +643,7 @@ export class SessionManager {
 			fontSize: this.plugin.settings.defaultFontSize,
 			headerText: defaultHeader,
 			status: 'running',
+			agentKind: resolveAgentKind(profile),
 			agentActivity: 'unknown',
 			agentActivityChangedAt: null,
 			exitCode: null,
@@ -679,6 +682,7 @@ export class SessionManager {
 
 		if (childProcess.stdout) {
 			childProcess.stdout.on('data', (data: Buffer) => {
+				session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, 'output', Date.now());
 				const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
 				if (session.debugStream) {
 					session.debugStream.write(`\n[${new Date().toISOString()}] STDOUT ${chunk.length} bytes\n`);
@@ -692,6 +696,7 @@ export class SessionManager {
 
 		if (childProcess.stderr) {
 			childProcess.stderr.on('data', (data: Buffer) => {
+				session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, 'output', Date.now());
 				const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
 				if (session.debugStream) {
 					session.debugStream.write(`\n[${new Date().toISOString()}] STDERR ${chunk.length} bytes\n`);
@@ -742,6 +747,7 @@ export class SessionManager {
 			childProcess.stdin.on('close', () => {
 				if (session.status === 'running') {
 					session.status = 'exited';
+					if (session.readyTimeMs !== undefined && session.readyTimeMs > Date.now()) session.readyTimeMs = undefined;
 					// This path keeps the session in the map (no dropSession),
 					// so a stale working/blocked would otherwise survive exit.
 					session.agentActivity = 'unknown';
@@ -919,12 +925,16 @@ export class SessionManager {
 	 * change: while working, the spinner retitles at high frequency and must
 	 * not trigger a sidebar re-render per frame.
 	 */
-	updateSessionActivity(sessionId: string, event: AgentActivityEvent): void {
+	updateSessionActivity(sessionId: string, event: AgentActivityEvent, source: 'observed' | 'default' = 'observed'): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
 		// A turn that ends while already idle (a quick reply whose spinner was never seen)
 		// changes no state, so record the turn end itself for API callers waiting on a reply.
 		if (event === 'hook-stop') session.lastTurnEndedAt = new Date();
+		// A generated Codex tab label also parses as idle, even before the first PTY byte.
+		if (source !== 'default' && session.status === 'running') {
+			session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, event, Date.now());
+		}
 		const next = nextAgentActivity(session.agentActivity, event);
 		if (session.agentActivity !== next) {
 			session.agentActivity = next;

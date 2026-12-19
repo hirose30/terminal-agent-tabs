@@ -1,3 +1,5 @@
+import { readyAt } from './AgentReadiness';
+import type { ResolvedAgentKind } from './AgentProfile';
 import type { ResumeStrategy, Session } from './types';
 import { isSafeCliSessionId, isSafeResumeKey } from './PersistedSessionState';
 import { isBlockedClearingInput } from './AgentActivity';
@@ -35,6 +37,10 @@ export interface PublicSessionInfo {
 	 * so 'exited' is only seen on a snapshot taken at the moment of exit.
 	 */
 	status: 'running' | 'exited' | 'error';
+	/** Resolved at launch, including custom profiles. */
+	agentKind: ResolvedAgentKind;
+	/** First observed readiness (ISO 8601), or null during startup and for other CLIs. */
+	agentReadyAt: string | null;
 	/** What the agent is doing; 'unknown' when no signal is available (plain shells). */
 	agentActivity: 'working' | 'blocked' | 'idle' | 'unknown';
 	/** ISO 8601 time of the last agentActivity change, or null if it never changed. */
@@ -301,6 +307,8 @@ export function toPublicSessionInfo(session: Session, openedBy: string | null = 
 		sessionId: session.sessionId,
 		cliId: session.cliId,
 		status: session.status,
+		agentKind: session.agentKind,
+		agentReadyAt: readyAt(session.agentKind, session.readyTimeMs, Date.now()),
 		agentActivity: session.agentActivity,
 		agentActivityChangedAt: session.agentActivityChangedAt ? session.agentActivityChangedAt.toISOString() : null,
 		lastTurnEndedAt: session.lastTurnEndedAt ? session.lastTurnEndedAt.toISOString() : null,
