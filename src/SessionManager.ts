@@ -22,8 +22,7 @@ import type {
 } from './types';
 import { isSafeResumeKey } from './PersistedSessionState';
 import { buildHookSettingsPayload } from './HookLogMaintenance';
-import { SESSION_ID_ENV_VAR } from './PublicApi';
-import { scrubInheritedEnv } from './SpawnEnv';
+import { sessionEnv } from './SpawnEnv';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
 export const SPECIAL_CLI_ID_DEFAULT_SHELL = '__default_shell__';
@@ -201,7 +200,7 @@ export class SessionManager {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
-		const { env: inherited, removed } = scrubInheritedEnv(process.env);
+		const { env: inherited, removed } = sessionEnv(process.env, sessionId, this.plugin.app.vault.getName());
 		if (removed.length > 0 && this.isDebugEnabled()) {
 			console.debug('[TerminalAgentTabs] Not passing inherited env to session:', removed.join(', '));
 		}
@@ -216,10 +215,7 @@ export class SessionManager {
 			...configEnv,
 			PATH: this.buildPathEnv(envPath),
 			TERM: 'xterm-256color',
-			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR,
-			// Public API: lets a process inside the tab identify its own session. Always
-			// overwritten so a value inherited from an outer TAT tab can never leak through.
-			[SESSION_ID_ENV_VAR]: sessionId
+			CLICOLOR: this.isDebugEnabled() ? '0' : process.env.CLICOLOR
 		};
 		// Phase 3: point zsh at the integration ZDOTDIR so it reports cwd via OSC 7.
 		// Only for zsh (other shells ignore ZDOTDIR); the integration sources the user's
@@ -304,6 +300,7 @@ export class SessionManager {
 			{
 				id: SPECIAL_CLI_ID_DEFAULT_SHELL,
 				displayName: 'Default Shell',
+				agentKind: 'none',
 				executablePath: process.env.SHELL || '/bin/sh',
 				defaultArgs: [],
 				supportsResume: false,

@@ -47,10 +47,10 @@ function makeContext(overrides: Partial<CreateSessionContext> = {}): CreateSessi
 		defaultCliId: 'claude',
 		defaultCwd: '/vault',
 		profiles: [
-			{ id: 'claude', resumeStrategy: 'assign-id', supportsResume: true },
-			{ id: 'codex', resumeStrategy: 'continue-latest', supportsResume: true },
-			{ id: 'legacy', resumeStrategy: 'none', supportsResume: true },
-			{ id: '__default_shell__', resumeStrategy: 'none', supportsResume: false }
+			{ id: 'claude', name: 'Claude', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true },
+			{ id: 'codex', name: 'Codex', agentKind: 'codex', resumeStrategy: 'continue-latest', supportsResume: true },
+			{ id: 'legacy', name: 'Legacy', agentKind: 'none', resumeStrategy: 'none', supportsResume: true },
+			{ id: '__default_shell__', name: 'Default Shell', agentKind: 'none', resumeStrategy: 'none', supportsResume: false }
 		],
 		isAbsolutePath: (p) => p.startsWith('/'),
 		directoryExists: (p) => ['/vault', '/work/repo'].includes(p),
@@ -196,6 +196,25 @@ describe('createPublicApi', () => {
 	it('is frozen so callers cannot replace its members', () => {
 		const api = apiOver(() => []);
 		expect(Object.isFrozen(api)).toBe(true);
+	});
+});
+
+describe('listProfiles', () => {
+	it('returns fresh public fields and marks the default used by createSession', () => {
+		const ctx = makeContext({ defaultCliId: '__default_shell__' });
+		const api = apiOver(() => [], { getCreateSessionContext: () => ctx });
+		const first = api.listProfiles();
+		expect(first.map((p) => p.id)).toEqual(ctx.profiles.map((p) => p.id));
+		expect(first.filter((p) => p.isDefault)).toEqual([{
+			id: resolveCreateSessionOptions({}, ctx).cliId, name: 'Default Shell',
+			agentKind: 'none', supportsResume: false, isDefault: true
+		}]);
+		first[0].name = 'edited';
+		first.pop();
+		expect(api.listProfiles()[0]).toEqual({
+			id: 'claude', name: 'Claude', agentKind: 'claude', supportsResume: true, isDefault: false
+		});
+		expect(api.listProfiles()).toHaveLength(4);
 	});
 });
 
@@ -498,8 +517,8 @@ describe('profile-specific resume validation', () => {
 	it('checks the requested alias profile when validating a Claude conversation', () => {
 		const ctx = makeContext({
 			profiles: [
-				{ id: 'claude-priv', resumeStrategy: 'assign-id', supportsResume: true },
-				{ id: 'claude-sg', resumeStrategy: 'assign-id', supportsResume: true }
+				{ id: 'claude-priv', name: 'Private', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true },
+				{ id: 'claude-sg', name: 'SG', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true }
 			],
 			claudeTranscriptExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
 		});

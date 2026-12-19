@@ -22,6 +22,15 @@ export const PUBLIC_API_VERSION = 1;
  * `listSessions()`. Part of the public contract.
  */
 export const SESSION_ID_ENV_VAR = 'TAT_SESSION_ID';
+export const VAULT_ENV_VAR = 'TAT_VAULT';
+
+export interface PublicProfileInfo {
+	id: string;
+	name: string;
+	agentKind: 'claude' | 'codex' | 'none';
+	isDefault: boolean;
+	supportsResume: boolean;
+}
 
 /**
  * JSON-serializable snapshot of one session. Declared with explicit primitive
@@ -110,6 +119,7 @@ export interface TerminalAgentTabsApi {
 	readonly version: number;
 	/** Snapshot of all sessions. Each call returns fresh copies. */
 	listSessions(): PublicSessionInfo[];
+	listProfiles(): PublicProfileInfo[];
 	/**
 	 * Open a new session tab (focused, like the "New session tab" command) and
 	 * resolve with its snapshot once the session is registered. Rejects on
@@ -147,6 +157,8 @@ export interface TerminalAgentTabsApi {
 /** What the plugin knows about a CLI profile, as far as createSession validation needs. */
 export interface CreateSessionProfileInfo {
 	id: string;
+	name: string;
+	agentKind: PublicProfileInfo['agentKind'];
 	resumeStrategy: ResumeStrategy;
 	/** Whether the profile can resume at all (Tier1 strategy or legacy resumeArgs). */
 	supportsResume: boolean;
@@ -354,6 +366,12 @@ export function createPublicApi(deps: PublicApiDeps): TerminalAgentTabsApi {
 	return Object.freeze({
 		version: PUBLIC_API_VERSION,
 		listSessions: (): PublicSessionInfo[] => Array.from(deps.getSessions(), info),
+		listProfiles: (): PublicProfileInfo[] => {
+			const { profiles, defaultCliId } = deps.getCreateSessionContext();
+			return profiles.map(({ id, name, agentKind, supportsResume }) => ({
+				id, name, agentKind, isDefault: id === defaultCliId, supportsResume
+			}));
+		},
 		createSession: async (options?: CreateSessionOptions): Promise<PublicSessionInfo> => {
 			const request = resolveCreateSessionOptions(options, deps.getCreateSessionContext());
 			return info(await deps.openSession(request));

@@ -6,6 +6,7 @@ import {
 	SessionManager,
 	SPECIAL_CLI_ID_DEFAULT_SHELL
 } from './SessionManager';
+import { resolveAgentKind } from './AgentProfile';
 import { NotificationStore } from './NotificationStore';
 import { OutputMonitor } from './OutputMonitor';
 import { HookEventMonitor, resolveHookSessionId } from './HookEventMonitor';
@@ -580,6 +581,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				const config: TabLaunchConfig = { cliId: profile.id, additionalArgs: [] };
 				return {
 					id: profile.id,
+					name: profile.displayName,
+					agentKind: resolveAgentKind(profile),
 					resumeStrategy: manager.getResumeStrategy(config),
 					supportsResume: manager.isResumeSupportedForConfig(config)
 				};

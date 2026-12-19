@@ -256,6 +256,112 @@ describe('handleSend', () => {
 	});
 });
 
+describe('send payloads', () => {
+	const target = { caller: 'parent', id: 'child' };
+	const spec = CLI_COMMANDS.find((command) => command.action === 'send')!;
+
+	it.each(['  x  ', ' ', '\t', 'true'])('preserves literal text %j and trims ids', async (text) => {
+		const api = fakeApi([info()]);
+		await handleSend(ctxOver(api), { caller: ' parent ', id: ' child ', text, noenter: 'true' });
+		expect(api.mocks.sendInput).toHaveBeenCalledWith('child', text);
+	});
+
+	it('writes separate normal-mode inputs and timestamps the first key', async () => {
+		const api = fakeApi([info()]);
+		const ctx = ctxOver(api, 0);
+		const times: number[] = [];
+		api.mocks.sendInput.mockImplementation(() => {
+			times.push(ctx.now());
+			return true;
+		});
+		const out = await handleSend(ctx, {
+			...target, key: 'Escape, UP,down,left,right,enter,tab,shift-tab,backspace,space,Ctrl-C,esc,0,1,2,3,4,5,6,7,8,9',
+		});
+		const inputs = ['\x1b', '\x1b[A', '\x1b[B', '\x1b[D', '\x1b[C', '\r', '\t', '\x1b[Z',
+			'\x7f', ' ', '\x03', '\x1b', ...'0123456789'];
+		expect(api.mocks.sendInput.mock.calls).toEqual(inputs.map((input) => ['child', input]));
+		expect(times).toEqual(inputs.map((_, i) => i * 80));
+		expect(ctx.now()).toBe(times[times.length - 1]);
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+		expect(parse(out)).toEqual({
+			ok: true, sessionId: 'child', sentAt: new Date(0).toISOString(), submitted: null,
+			keys: 'esc,up,down,left,right,enter,tab,shift-tab,backspace,space,ctrl-c,esc,0,1,2,3,4,5,6,7,8,9'.split(','),
+		});
+	});
+
+	it('accepts 32 keys and ignores noenter', async () => {
+		const api = fakeApi([info()]);
+		await handleSend(ctxOver(api), { ...target, key: Array(32).fill('down').join(','), noenter: 'true' });
+		expect(api.mocks.sendInput).toHaveBeenCalledTimes(32);
+	});
+
+	it('rejects the whole request before any input on invalid flags', async () => {
+		const api = fakeApi([info()]);
+		const send = wrapCliHandler(ctxOver(api), spec);
+		for (const params of [target, { ...target, text: '' }]) {
+			expect(parse(await send(params))).toMatchObject({ error: { code: 'missing_flag' } });
+		}
+		for (const key of ['up,', 'down,constructor', '1,bogus']) {
+			expect(parse(await send({ ...target, key }))).toMatchObject({
+				ok: false, error: { code: 'bad_flag', message: expect.stringContaining('shift-tab') },
+			});
+		}
+		expect(parse(await send({ ...target, key: 'up', text: ' ' }))).toEqual({
+			ok: false, error: { code: 'bad_flag', message: 'use text or key, not both' },
+		});
+		expect(parse(await send({ ...target, key: Array(33).fill('1').join(',') })))
+			.toMatchObject({ error: { code: 'bad_flag' } });
+		expect(api.mocks.sendInput).not.toHaveBeenCalled();
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+	});
+
+	it('checks ownership, self and busy rules before sending keys', async () => {
+		const api = fakeApi([info({ agentActivity: 'working' })]);
+		const ctx = ctxOver(api);
+		const params = { ...target, key: 'ctrl-c' };
+		expect(await handleSend(ctx, params)).toContain('"busy"');
+		expect(await handleSend(ctx, { ...params, caller: 'other' })).toContain('"not_opened_by_caller"');
+		expect(await handleSend(ctx, { ...params, caller: 'child', force: 'true' })).toContain('"self_target"');
+		expect(api.mocks.sendInput).not.toHaveBeenCalled();
+		await handleSend(ctx, { ...params, force: 'true' });
+		expect(api.mocks.sendInput).toHaveBeenCalledWith('child', '\x03');
+	});
+
+	it('validates keys before control and readiness checks and skips confirmation for forced Enter', async () => {
+		const session = info({ agentKind: 'codex', agentReadyAt: null, agentActivity: 'working' });
+		const api = fakeApi([session]);
+		const ctx = ctxOver(api);
+		const send = wrapCliHandler(ctx, spec);
+		const params = { ...target, key: 'enter' };
+		expect(parse(await send({ ...params, text: 'x' }))).toMatchObject({ error: { code: 'bad_flag' } });
+		expect(parse(await send(params))).toMatchObject({ error: { code: 'busy' } });
+		session.agentActivity = 'idle';
+		expect(parse(await send(params))).toMatchObject({ error: { code: 'not_ready' } });
+		expect(api.mocks.sendInput).not.toHaveBeenCalled();
+		const start = ctx.now();
+		expect(parse(await send({ ...params, force: 'true' }))).toEqual({
+			ok: true, sessionId: 'child', sentAt: new Date(start).toISOString(), keys: ['enter'], submitted: null,
+		});
+		expect(ctx.now()).toBe(start);
+		expect(api.mocks.sendInput).toHaveBeenCalledWith('child', '\r');
+	});
+
+	it('stops if the tab stops accepting input', async () => {
+		const api = fakeApi([info()]);
+		api.mocks.sendInput.mockReturnValueOnce(true).mockReturnValueOnce(false);
+		expect(await handleSend(ctxOver(api), { ...target, key: '1,2,3' })).toContain('"not_accepting_input"');
+		expect(api.mocks.sendInput).toHaveBeenCalledTimes(2);
+	});
+});
+
+it('lists profiles without flags', async () => {
+	const profiles = [{ id: 'alias', name: 'Work', isDefault: true, agentKind: 'codex' as const, supportsResume: true }];
+	const spec = CLI_COMMANDS.find((command) => command.action === 'profiles')!;
+	expect(spec.flags).toBeNull();
+	const ctx = ctxOver({ ...fakeApi(), listProfiles: () => profiles });
+	expect(parse(await spec.handler(ctx, {}))).toEqual({ ok: true, profiles });
+});
+
 describe('handleRead', () => {
 	it('returns the screen text and activity', () => {
 		const api = fakeApi([info({ agentActivity: 'blocked' })]);
@@ -345,6 +451,28 @@ describe('wrapCliHandler', () => {
 });
 
 describe('registerCliCommands', () => {
+	it('leaves all required flag validation to TAT so errors stay JSON', () => {
+		for (const { action, flags } of CLI_COMMANDS) {
+			for (const [name, flag] of Object.entries(flags ?? {})) {
+				expect(flag.required, `${action} ${name}`).not.toBe(true);
+			}
+		}
+	});
+
+	it('returns missing_flag JSON for every omitted caller or id', async () => {
+		for (const spec of CLI_COMMANDS) {
+			const handler = wrapCliHandler(ctxOver(fakeApi()), spec);
+			for (const name of ['caller', 'id']) {
+				if (!spec.flags?.[name]) continue;
+				expect(spec.flags[name].description).toContain('(required)');
+				const params: Record<string, string> = name === 'caller' ? {} : { caller: 'parent' };
+				expect(parse(await handler(params))).toEqual({
+					ok: false, error: { code: 'missing_flag', message: `${name}=<value> is required` },
+				});
+			}
+		}
+	});
+
 	it('registers nothing on Obsidian without registerCliHandler', () => {
 		expect(registerCliCommands(undefined, ctxOver(fakeApi()))).toBe(0);
 	});
@@ -353,7 +481,7 @@ describe('registerCliCommands', () => {
 		const register = vi.fn();
 		expect(registerCliCommands(register, ctxOver(fakeApi()))).toBe(CLI_COMMANDS.length);
 		const ids = register.mock.calls.map((call) => call[0] as string);
-		expect(ids).toEqual(['list', 'new', 'send', 'read', 'wait', 'close'].map((a) => `${CLI_COMMAND_PREFIX}:${a}`));
+		expect(ids).toEqual(['list', 'new', 'send', 'read', 'wait', 'close', 'profiles'].map((a) => `${CLI_COMMAND_PREFIX}:${a}`));
 	});
 });
 

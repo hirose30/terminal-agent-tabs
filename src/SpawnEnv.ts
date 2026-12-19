@@ -15,6 +15,8 @@
  * would have, not an empty one.
  */
 
+import { SESSION_ID_ENV_VAR, VAULT_ENV_VAR } from './PublicApi';
+
 /** Exact variable names to remove. */
 const INHERITED_IDENTITY_VARS: ReadonlySet<string> = new Set([
 	// Claude Code: marks a process as running inside / spawned by a Claude Code session.
@@ -84,4 +86,12 @@ export function scrubInheritedEnv(env: NodeJS.ProcessEnv): ScrubbedEnv {
 	}
 	removed.sort();
 	return { env: out, removed };
+}
+
+/** Install the tab's own identity only after removing all inherited TAT_* markers. */
+export function sessionEnv(parent: NodeJS.ProcessEnv, sessionId: string, vault: string): ScrubbedEnv {
+	const result = scrubInheritedEnv(parent);
+	result.env[SESSION_ID_ENV_VAR] = sessionId;
+	result.env[VAULT_ENV_VAR] = vault;
+	return result;
 }
