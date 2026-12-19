@@ -2,6 +2,48 @@
 
 All notable changes to Terminal Agent Tabs are documented here.
 
+## 1.4.0 - 2026-12-20
+
+### Added
+
+- **Agents can hand work to other agents.** With Obsidian's command line
+  interface turned on, TAT adds commands that an agent (in a TAT tab or
+  anywhere else) runs as `obsidian-cli terminal-agent-tabs:<action>`:
+  `profiles`, `list`, `new`, `send`, `wait`, `reply`, `read` and `close`.
+  An agent can open a tab for Claude Code or Codex, give it a task, wait
+  for it to finish, get its full answer and close the tab. Each command
+  prints one line of JSON. See "CLI commands" and "Instructions for
+  agents" in the README.
+- **Full replies.** `reply` returns the agent's last answer in full, even
+  when it no longer fits on the screen: Claude Code's from its Stop hook,
+  Codex's from its conversation file.
+- **Ready and submitted checks.** `new ... ready` waits until the agent in
+  the new tab can take input. `send` refuses a tab that is still starting,
+  and reports `not_submitted` when Claude Code or Codex shows no sign of
+  taking the prompt, instead of claiming success.
+- **Keys.** `send key=down,enter` (and `esc`, `tab`, arrows, digits, ...)
+  answers pickers and dialogs.
+- **`TAT_VAULT`.** Every tab gets the vault's name, so agents inside a tab
+  can pass `vault="$TAT_VAULT"`.
+- **Public API additions.** `listProfiles()`, `getLastReply()`, and the
+  session fields `agentKind` and `agentReadyAt`.
+
+### Changed
+
+- The public API is no longer experimental. From 1.4.0 on, documented
+  members and fields stay compatible within an API `version` (see
+  "Stability" in the README).
+- The README now calls Obsidian's CLI as `obsidian-cli`. On macOS,
+  `obsidian` starts the Obsidian app program, which often does not exit
+  when its output goes to a pipe.
+
+### Fixed
+
+- Codex tabs whose first prompt came more than 15 seconds after launch
+  were not linked to their conversation, so they could not be resumed.
+  Codex now writes its conversation file only at the first prompt; TAT
+  looks for it again when the tab starts working.
+
 ## 1.3.1 - 2026-12-19
 
 ### Added
