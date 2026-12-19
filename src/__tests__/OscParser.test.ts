@@ -259,3 +259,26 @@ describe('per-agent recorded title activity', () => {
 		expect(parseTitleActivity(title, 'codex')).toEqual({ state: 'idle', cleanTitle: title });
 	});
 });
+
+describe('Claude Code half-circle working spinner', () => {
+	for (const kind of ['claude', 'codex', 'none', 'generic'] as const) {
+		it.each([
+			['◐ Claude Code', 'Claude Code'],
+			['◑ Fix the bug', 'Fix the bug'],
+			['◒ x', 'x'],
+			['◓ x', 'x'],
+			['◐\tClaude Code', 'Claude Code'],
+		])(`${kind}: recognizes %s as working`, (title, cleanTitle) => {
+			expect(parseTitleActivity(title, kind)).toEqual({ state: 'working', cleanTitle });
+		});
+
+		it.each([
+			'Status ◐ ok', '◐Claude Code', '◑Fix the bug', '◒x', '◓x',
+			'◐', '◑', '◒', '◓', '● x', '◔ x',
+		])(`${kind}: does not treat %s as a working prefix`, title => {
+			expect(parseTitleActivity(title, kind)).toEqual({
+				state: kind === 'codex' ? 'idle' : null, cleanTitle: title,
+			});
+		});
+	}
+});

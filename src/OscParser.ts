@@ -26,13 +26,14 @@ export interface TitleActivity {
  *
  * Claude Code prefixes its titles with a spinner glyph while a turn is in
  * progress and with U+2733 when waiting (idle or showing a prompt):
- * - Braille pattern (U+2800..U+28FF) + whitespace -> working
+ * - Braille pattern (U+2800..U+28FF) or half-circle (U+25D0..U+25D3) + whitespace -> working
  * - U+2733 (optionally with U+FE0F) + whitespace -> idle
  * - anything else -> state null, title returned as-is (other CLIs set plain
  *   titles; those must not flip the state)
  */
 export function parseTitleActivity(title: string, kind: 'claude' | 'codex' | 'none' | 'generic' = 'generic'): TitleActivity {
-	const working = title.match(/^[\u2800-\u28FF]\s+(.*)$/);
+	// Claude Code 2.1.353 uses half-circle glyphs (◐◑◒◓) as its working spinner.
+	const working = title.match(/^[\u2800-\u28FF\u25D0-\u25D3]\s+(.*)$/);
 	if (working) {
 		return { state: 'working', cleanTitle: working[1] };
 	}
