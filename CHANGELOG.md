@@ -2,6 +2,24 @@
 
 All notable changes to Terminal Agent Tabs are documented here.
 
+## 1.3.1 - 2026-12-19
+
+### Added
+
+- **Shift+Enter inserts a new line.** In a session tab, Shift+Enter now
+  sends Option+Enter (Esc then Return), which Claude Code and Codex read as
+  a new line, instead of submitting the prompt. Plain Enter still submits.
+  Turn off "Shift+Enter inserts a new line" under Keyboard to get the old
+  behaviour.
+- **macOS line navigation keys.** Cmd+Left and Cmd+Right move to the start
+  and end of the line, and Option+Left and Option+Right move one word at a
+  time. Inside Obsidian, Option+Left and Option+Right used to send
+  Ctrl+Arrow sequences instead. Turn off "macOS line navigation keys" under
+  Keyboard to leave Cmd+Left and Cmd+Right to Obsidian.
+
+Both settings are on by default and apply to open tabs. These keys are
+left alone while a Japanese (or other IME) conversion is open.
+
 ## 1.3.0 - 2026-12-19
 
 ### Added
