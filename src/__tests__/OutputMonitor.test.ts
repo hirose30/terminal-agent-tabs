@@ -123,6 +123,93 @@ describe('OutputMonitor', () => {
 			'  Press enter to confirm or esc to cancel',
 		].join('\n');
 
+		it('notifies after 3 seconds despite titles blinking every second, then unblocks', () => {
+			const cb = vi.fn();
+			let screen = approvalScreen('Would you like to run the following command?');
+			const context = { profile: 'codex' as const, getVisibleText: () => screen };
+			monitor.onEvent(cb);
+			monitor.feed('s1', screen, context);
+
+			for (let second = 1; second <= 20; second++) {
+				vi.advanceTimersByTime(999);
+				if (second <= 3) expect(cb).not.toHaveBeenCalled();
+				vi.advanceTimersByTime(1);
+				const marker = second % 2 === 0 ? '!' : '.';
+				const terminator = second === 2 ? '\x1b\\' : '\x07';
+				monitor.feed('s1', `\x1b]0;[ ${marker} ] Action Required | work${terminator}`, context);
+				if (second >= 3) expect(cb).toHaveBeenCalledOnce();
+			}
+			expect(cb).toHaveBeenCalledWith('s1', {
+				kind: 'action_needed',
+				message: 'Would you like to run the following command?',
+				agentActivity: 'blocked',
+			});
+
+			screen = '› Ready for the next prompt\n  ? for shortcuts';
+			monitor.feed('s1', 'ready redraw', context);
+			vi.advanceTimersByTime(2999);
+			expect(cb).toHaveBeenCalledOnce();
+			vi.advanceTimersByTime(1);
+			expect(cb).toHaveBeenCalledTimes(2);
+			expect(cb).toHaveBeenLastCalledWith('s1', {
+				kind: 'activity_update', agentActivity: 'unblocked',
+			});
+		});
+
+		it('keeps a pending check and updates context on an OSC-only chunk', () => {
+			const cb = vi.fn();
+			monitor.onEvent(cb);
+			monitor.feed('s1', 'original line', { profile: 'generic', getVisibleText: () => 'Ready' });
+			vi.advanceTimersByTime(2000);
+			monitor.feed('s1', '\x1b]0;title\x07\x1b]2;title\x1b\\', {
+				profile: 'codex',
+				getVisibleText: () => approvalScreen('Would you like to run the following command?'),
+			});
+			expect(monitor.getLastLine('s1')).toBe('original line');
+			vi.advanceTimersByTime(999);
+			expect(cb).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(cb).toHaveBeenCalledOnce();
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining({
+				kind: 'action_needed', agentActivity: 'blocked',
+			}));
+		});
+
+		it('does not start a check for OSC-only chunks', () => {
+			const getVisibleText = vi.fn(() => approvalScreen('Would you like to run the following command?'));
+			const cb = vi.fn();
+			monitor.onEvent(cb);
+			monitor.feed('s1', '\x1b]2;title\x07', { profile: 'codex', getVisibleText });
+			vi.advanceTimersByTime(10000);
+			expect(getVisibleText).not.toHaveBeenCalled();
+			expect(cb).not.toHaveBeenCalled();
+			expect(monitor.getLastLine('s1')).toBe('');
+		});
+
+		it.each([
+			['OSC plus text', '\x1b]0;title\x07updated text'],
+			['screen clear', '\x1b[2J'],
+			['OSC plus screen clear', '\x1b]0;title\x07\x1b[2J'],
+			['unterminated OSC', '\x1b]0;unfinished title'],
+			['complete and unterminated OSC', '\x1b]0;title\x07\x1b]2;unfinished'],
+			['OSC plus whitespace', '\x1b]0;title\x07\n'],
+			['empty chunk', ''],
+		])('still resets a pending check for %s', (_label, chunk) => {
+			const cb = vi.fn();
+			const context = {
+				profile: 'codex' as const,
+				getVisibleText: () => approvalScreen('Would you like to run the following command?'),
+			};
+			monitor.onEvent(cb);
+			monitor.feed('s1', 'approval redraw', context);
+			vi.advanceTimersByTime(2000);
+			monitor.feed('s1', chunk, context);
+			vi.advanceTimersByTime(2999);
+			expect(cb).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(cb).toHaveBeenCalledOnce();
+		});
+
 		it.each([
 			'Would you like to run the following command?',
 			'Would you like to make the following edits?',

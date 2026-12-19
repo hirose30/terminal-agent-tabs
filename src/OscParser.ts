@@ -13,7 +13,7 @@
 import type { AgentActivityState } from './types';
 
 export interface TitleActivity {
-	/** Activity encoded in the title prefix, or null when no prefix was recognized. */
+	/** Activity encoded in the title, or null when the title gives no signal. */
 	state: Exclude<AgentActivityState, 'unknown'> | null;
 	/** Title with the activity prefix and following whitespace removed. */
 	cleanTitle: string;
@@ -21,18 +21,29 @@ export interface TitleActivity {
 
 /**
  * Extract the agent activity encoded in an OSC window title.
+ * Codex uses Action Required for blocked and any other non-empty title for idle.
+ * Claude and generic profiles retain the prefix-only behavior below.
  *
  * Claude Code prefixes its titles with a spinner glyph while a turn is in
  * progress and with U+2733 when waiting (idle or showing a prompt):
- * - Braille pattern (U+2800..U+28FF) + whitespace -> working
+ * - Braille pattern (U+2800..U+28FF) or half-circle (U+25D0..U+25D3) + whitespace -> working
  * - U+2733 (optionally with U+FE0F) + whitespace -> idle
  * - anything else -> state null, title returned as-is (other CLIs set plain
  *   titles; those must not flip the state)
  */
-export function parseTitleActivity(title: string): TitleActivity {
-	const working = title.match(/^[\u2800-\u28FF]\s+(.*)$/);
+export function parseTitleActivity(title: string, kind: 'claude' | 'codex' | 'none' | 'generic' = 'generic'): TitleActivity {
+	// Claude Code 2.1.353 uses half-circle glyphs (◐◑◒◓) as its working spinner.
+	const working = title.match(/^[\u2800-\u28FF\u25D0-\u25D3]\s+(.*)$/);
 	if (working) {
 		return { state: 'working', cleanTitle: working[1] };
+	}
+	if (kind === 'codex') {
+		// Measured on codex-cli 0.172.0: approval titles alternate these markers.
+		const blocked = title.match(/^\[ *[.!] *\] Action Required(?: \| (.*))?$/);
+		if (blocked) {
+			return { state: 'blocked', cleanTitle: blocked[1] ?? '' };
+		}
+		return { state: title.length > 0 ? 'idle' : null, cleanTitle: title };
 	}
 	const idle = title.match(/^\u2733\uFE0F?\s+(.*)$/);
 	if (idle) {

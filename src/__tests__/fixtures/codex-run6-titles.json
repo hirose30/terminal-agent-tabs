@@ -1,0 +1,149 @@
+{
+  "source": "run6/raw.bin (codex-cli 0.172.0)",
+  "sequences": [
+    {
+      "rawEnd": 27171,
+      "sequence": "\u001b]0;work\u0007"
+    },
+    {
+      "rawEnd": 181860,
+      "sequence": "\u001b]0;⠧ work\u0007"
+    },
+    {
+      "rawEnd": 182173,
+      "sequence": "\u001b]0;⠇ work\u0007"
+    },
+    {
+      "rawEnd": 182315,
+      "sequence": "\u001b]0;⠏ work\u0007"
+    },
+    {
+      "rawEnd": 182521,
+      "sequence": "\u001b]0;⠋ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 182714,
+      "sequence": "\u001b]0;⠙ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 182907,
+      "sequence": "\u001b]0;⠹ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 183100,
+      "sequence": "\u001b]0;⠸ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 183446,
+      "sequence": "\u001b]0;⠼ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 183690,
+      "sequence": "\u001b]0;⠴ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 184138,
+      "sequence": "\u001b]0;⠦ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 184691,
+      "sequence": "\u001b]0;⠧ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 185371,
+      "sequence": "\u001b]0;⠇ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 186059,
+      "sequence": "\u001b]0;⠏ Run the shell command touch /tmp/work/... | work\u0007"
+    },
+    {
+      "rawEnd": 189933,
+      "sequence": "\u001b]0;⠼ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 190058,
+      "sequence": "\u001b]0;⠴ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 190310,
+      "sequence": "\u001b]0;⠦ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 190520,
+      "sequence": "\u001b]0;⠧ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 190749,
+      "sequence": "\u001b]0;⠇ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 190959,
+      "sequence": "\u001b]0;⠏ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 191169,
+      "sequence": "\u001b]0;⠋ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 191377,
+      "sequence": "\u001b]0;⠙ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 191541,
+      "sequence": "\u001b]0;⠹ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 191709,
+      "sequence": "\u001b]0;⠸ Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 330277,
+      "sequence": "\u001b]0;[ . ] Action Required | Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 333021,
+      "sequence": "\u001b]0;[ ! ] Action Required | Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 333139,
+      "sequence": "\u001b]0;[ ! ] Action Required | Create outside.txt file | work\u0007"
+    },
+    {
+      "rawEnd": 335444,
+      "sequence": "\u001b]0;Create outside.txt file | work\u0007"
+    }
+  ],
+  "checkpoints": [
+    {
+      "label": "idle-start",
+      "rawOffset": 179895,
+      "state": "idle",
+      "title": "work"
+    },
+    {
+      "label": "approval-prompt",
+      "rawOffset": 332962,
+      "state": "blocked",
+      "title": "[ . ] Action Required | Create outside.txt file | work"
+    },
+    {
+      "label": "approval-prompt-3s",
+      "rawOffset": 333139,
+      "state": "blocked",
+      "title": "[ ! ] Action Required | Create outside.txt file | work"
+    },
+    {
+      "label": "approval-declined",
+      "rawOffset": 336205,
+      "state": "idle",
+      "title": "Create outside.txt file | work"
+    },
+    {
+      "label": "after-decline",
+      "rawOffset": 336205,
+      "state": "idle",
+      "title": "Create outside.txt file | work"
+    }
+  ]
+}

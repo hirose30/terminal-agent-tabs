@@ -249,6 +249,10 @@ export class OutputMonitor {
 			buf.getVisibleText = context.getVisibleText;
 		}
 
+		// Codex rewrites its title about every second while a prompt is open (measured on codex-cli 0.172.0–0.179.0).
+		// eslint-disable-next-line no-control-regex -- Match complete OSC sequences with BEL or ST terminators only.
+		if (rawData.length > 0 && rawData.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '') === '') return;
+
 		buf.lastEventTime = Date.now();
 
 		// Strip ANSI and extract lines
