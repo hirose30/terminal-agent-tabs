@@ -1,0 +1,159 @@
+{
+  "source": "run4/raw.bin (codex-cli 0.172.0)",
+  "sequences": [
+    {
+      "rawEnd": 14531,
+      "sequence": "\u001b]0;work\u0007"
+    },
+    {
+      "rawEnd": 166885,
+      "sequence": "\u001b]0;⠏ work\u0007"
+    },
+    {
+      "rawEnd": 167297,
+      "sequence": "\u001b]0;⠙ work\u0007"
+    },
+    {
+      "rawEnd": 167439,
+      "sequence": "\u001b]0;⠹ work\u0007"
+    },
+    {
+      "rawEnd": 167569,
+      "sequence": "\u001b]0;⠹ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 167699,
+      "sequence": "\u001b]0;⠸ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 167872,
+      "sequence": "\u001b]0;⠼ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 168002,
+      "sequence": "\u001b]0;⠴ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 168215,
+      "sequence": "\u001b]0;⠦ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 168560,
+      "sequence": "\u001b]0;⠧ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 168990,
+      "sequence": "\u001b]0;⠇ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 169477,
+      "sequence": "\u001b]0;⠏ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 170097,
+      "sequence": "\u001b]0;⠋ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 170765,
+      "sequence": "\u001b]0;⠙ Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 173401,
+      "sequence": "\u001b]0;Reply with just the word ok. | work\u0007"
+    },
+    {
+      "rawEnd": 173650,
+      "sequence": "\u001b]0;Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 174719,
+      "sequence": "\u001b]0;⠼ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 175005,
+      "sequence": "\u001b]0;⠴ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 175203,
+      "sequence": "\u001b]0;⠦ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 175403,
+      "sequence": "\u001b]0;⠧ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 175560,
+      "sequence": "\u001b]0;⠇ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 175760,
+      "sequence": "\u001b]0;⠏ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 175960,
+      "sequence": "\u001b]0;⠋ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 176160,
+      "sequence": "\u001b]0;⠙ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 176490,
+      "sequence": "\u001b]0;⠹ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 176944,
+      "sequence": "\u001b]0;⠸ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 180742,
+      "sequence": "\u001b]0;⠸ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 190781,
+      "sequence": "\u001b]0;⠼ Reply with ok | work\u0007"
+    },
+    {
+      "rawEnd": 208456,
+      "sequence": "\u001b]0;Reply with ok | work\u0007"
+    }
+  ],
+  "checkpoints": [
+    {
+      "label": "idle-start",
+      "rawOffset": 165697,
+      "state": "idle",
+      "title": "work"
+    },
+    {
+      "label": "short-working-1s",
+      "rawOffset": 169681,
+      "state": "working",
+      "title": "⠏ Reply with just the word ok. | work"
+    },
+    {
+      "label": "short-after",
+      "rawOffset": 173693,
+      "state": "idle",
+      "title": "Reply with ok | work"
+    },
+    {
+      "label": "cmd-working-2s",
+      "rawOffset": 181111,
+      "state": "working",
+      "title": "⠸ Reply with ok | work"
+    },
+    {
+      "label": "cmd-working-6s",
+      "rawOffset": 190824,
+      "state": "working",
+      "title": "⠼ Reply with ok | work"
+    },
+    {
+      "label": "cmd-after",
+      "rawOffset": 208680,
+      "state": "idle",
+      "title": "Reply with ok | work"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ An Obsidian plugin that lets you run multiple agent CLI sessions (Claude Code, C
 - **Session Sidebar**: Overview of all sessions with status, notifications, and quick navigation
 - **Per-Tab Font Size**: Adjust font size independently for each tab (Ctrl/Cmd +/-)
 - **Send Selection**: Send selected text from your notes to the active session
+- **Agent activity**: Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications.
 - **Dynamic Titles**: Tab titles auto-update based on terminal output (OSC sequences)
 - **Session Resume**: Resume previous sessions from termination screen or tab menu
 - **Split Views**: Split session tabs horizontally or vertically
@@ -19,6 +20,14 @@ An Obsidian plugin that lets you run multiple agent CLI sessions (Claude Code, C
 - **Dock Badge**: macOS dock badge shows notification count
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
+
+### Keyboard
+
+Both keyboard settings are on by default. Changes under **Keyboard** apply to open tabs.
+
+- **Shift+Enter** sends Option+Enter (Esc then Return), which inserts a new line in Claude Code. Turn off **Shift+Enter inserts a new line** to submit like Enter.
+- **Cmd+Left / Cmd+Right** move to the start or end of the line on macOS. Turn off **macOS line navigation keys** to leave these shortcuts to Obsidian.
+- **Option+Left / Option+Right** move one word at a time on macOS in programs that support these shortcuts. Turning off **macOS line navigation keys** restores xterm’s default Option+Arrow behavior.
 
 ## Requirements
 
@@ -70,8 +79,8 @@ The Python helper scripts that drive the PTY are bundled inside `main.js` and ex
 ### CLI Profiles
 Configure one or more CLI profiles with custom executable paths, default arguments, and resume support.
 
-- **Agent kind**: Auto detect (the default), Claude, Codex, or Neither. The kind selects conversation resume behavior, Claude hook injection, and Codex screen detection. For wrapper commands such as `claude-priv`, `claude-sg`, or `codex-priv`, explicitly choose Claude or Codex. Existing profiles stay on automatic detection; an explicit `resumeStrategy` in saved settings still takes precedence for resume behavior.
-- **Configuration directory**: Shown for Claude and Codex, including automatically detected profiles. Leave blank for `~/.claude` or `~/.codex`, or enter the directory used by your wrapper (for example, `~/.claude-private`, `~/.claude-sg`, or `~/.codex-private`). A leading `~/` expands to your home directory. TAT looks under `projects` for Claude transcripts and `sessions` for Codex recordings. When set to an absolute, non-default directory after expansion, this also sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at launch, so a plain `claude` or `codex` uses that directory. Empty fields, default paths (including a trailing slash), and relative paths do not override the inherited environment. A wrapper that sets its own directory takes precedence; match this field to the wrapper so conversation lookup uses the same location.
+- **Agent kind**: Auto detect (the default) shows the detected kind next to the dropdown. It recognizes `claude` and `codex` as well as wrappers starting with `claude-` or `codex-`, such as `claude-sg` and `codex-priv`. Choose Claude or Codex for other wrappers, or Neither for an unrelated command such as `claude-squad`. The kind controls conversation resume, Claude hooks, and Codex title activity and screen detection. An explicit `resumeStrategy` in saved settings still takes precedence for resume. Without one, profiles that resolve to Neither with Supports resume enabled show a reminder that resume args alone cannot target a specific conversation. If Auto detect finds Neither but the executable name contains `claude` or `codex`, TAT also shows a notice at launch once per profile per plugin load.
+- **Configuration directory**: Shown for Claude and Codex. Leave blank for `~/.claude` or `~/.codex`, or enter the same configuration directory your wrapper uses (for example, `~/.claude-sg` or `~/.codex-private`). TAT cannot see directories set inside a wrapper. The field shows where TAT searches for conversations after expanding `~/` to your home directory, including `projects` for Claude or `sessions` for Codex. An absolute, non-default directory after expansion also sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at launch, so a plain `claude` or `codex` uses that directory. Empty fields, default paths (including a trailing slash), and relative paths do not override the inherited environment.
 
 Relative executable names (e.g. `claude`) are resolved through your login shell (`$SHELL -l -i`), so binaries installed via Homebrew, nvm, asdf, mise, npm-global, etc. are reachable even when Obsidian is launched from the macOS dock. If you prefer to skip shell resolution, enter an absolute path instead.
 
@@ -104,6 +113,8 @@ The plugin exposes a small, versioned API for reading and driving sessions from 
 ```js
 app.plugins.plugins["terminal-agent-tabs"].api
 ```
+
+> **Experimental in 1.3.0.** The members and fields below may still change in 1.4.0. The compatibility promise under [Stability](#stability) starts with 1.4.0.
 
 | Member | Type | Description |
 |--------|------|-------------|
@@ -278,7 +289,7 @@ Any code that runs inside Obsidian can use the API: other plugins, and any progr
 
 ### Stability
 
-The API object and the `PublicSessionInfo` shape above are a compatibility promise:
+In 1.3.0 the API is experimental: anything above may change in 1.4.0, without a change of `version`. Starting with 1.4.0, the API object and the `PublicSessionInfo` shape are a compatibility promise:
 
 - Within a `version`, the documented members and fields will not be removed, renamed, or change type.
 - New fields or members may be added without changing `version`. Ignore fields you don't recognize.

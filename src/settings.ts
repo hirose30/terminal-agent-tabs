@@ -1,4 +1,5 @@
-import { resolveAgentKind } from './AgentProfile';
+import * as os from 'os';
+import { conversationSearchDir, resolveAgentKind, shouldShowResumeWarning } from './AgentProfile';
 import type { AgentKind } from './types';
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
@@ -132,13 +133,12 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 					.setValue(profile.executablePath)
 					.onChange(async (value) => {
 						profile.executablePath = value.trim() || profile.id;
-						renderConfigDir();
+						renderAgentSettings();
 						await this.plugin.saveSettings();
 					}));
 
-			new Setting(containerEl)
+			const agentSetting = new Setting(containerEl)
 				.setName('Agent kind')
-				.setDesc('Controls conversation resume, Claude hooks, and screen detection. Choose a kind for wrapper commands.')
 				.addDropdown((dropdown) => dropdown
 					.addOption('auto', 'Auto detect')
 					.addOption('claude', 'Claude')
@@ -147,27 +147,39 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 					.setValue(profile.agentKind ?? 'auto')
 					.onChange(async (value) => {
 						profile.agentKind = value as AgentKind;
-						renderConfigDir();
+						renderAgentSettings();
 						await this.plugin.saveSettings();
 					}));
 
 			const configDirContainer = containerEl.createDiv();
-			const renderConfigDir = () => {
-				configDirContainer.empty();
+			const renderAgentSettings = () => {
 				const kind = resolveAgentKind(profile);
+				const label = { claude: 'Claude', codex: 'Codex', none: 'Neither' }[kind];
+				const description = 'Controls conversation resume, Claude hooks, and screen detection.';
+				agentSetting.setDesc((profile.agentKind ?? 'auto') === 'auto'
+					? `Auto detect: ${label}. ${description}` : description);
+				resumeWarning.toggleClass('is-hidden', !shouldShowResumeWarning(profile));
+
+				configDirContainer.empty();
 				if (kind === 'none') return;
-				new Setting(configDirContainer)
+				const configSetting = new Setting(configDirContainer)
 					.setName('Configuration directory')
-					.setDesc('Where this agent stores conversations. A non-default absolute directory also applies at launch. A wrapper that sets its own directory takes precedence.')
 					.addText((text) => text
 						.setPlaceholder(kind === 'claude' ? '~/.claude' : '~/.codex')
 						.setValue(profile.configDir ?? '')
 						.onChange(async (value) => {
 							profile.configDir = value.trim() || undefined;
+							updateSearchDir();
 							await this.plugin.saveSettings();
 						}));
+				const updateSearchDir = () => {
+					const dir = conversationSearchDir(profile, os.homedir());
+					const lookup = dir ? `Enter the same configuration directory your wrapper uses. TAT looks for conversations in ${dir}.`
+						: 'The saved resume strategy disables conversation lookup.';
+					configSetting.setDesc(`${lookup} A non-default absolute directory also applies at launch.`);
+				};
+				updateSearchDir();
 			};
-			renderConfigDir();
 
 			new Setting(containerEl)
 				.setName('Default args')
@@ -187,8 +199,15 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 					.setValue(profile.supportsResume)
 					.onChange(async (value) => {
 						profile.supportsResume = value;
+						resumeWarning.toggleClass('is-hidden', !shouldShowResumeWarning(profile));
 						await this.plugin.saveSettings();
 					}));
+
+			const resumeWarning = containerEl.createDiv({
+				cls: 'tat-resume-warning',
+				text: 'Resume only passes the resume args, so it cannot return to a specific conversation. If this command runs Claude Code or Codex, choose that agent kind.'
+			});
+			renderAgentSettings();
 
 			new Setting(containerEl)
 				.setName('Resume args')
@@ -237,6 +256,28 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 						this.plugin.refreshSessionSidebars();
 					});
 			});
+
+		new Setting(containerEl).setName('Keyboard').setHeading();
+
+		new Setting(containerEl)
+			.setName('Shift+Enter inserts a new line')
+			.setDesc('Sends Option+Enter (Esc then Return), which Claude Code reads as a new line. Turn off to make Shift+Enter submit like Enter.')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.shiftEnterNewline)
+				.onChange(async (value) => {
+					this.plugin.settings.shiftEnterNewline = value;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('macOS line navigation keys')
+			.setDesc('Cmd+Left and Cmd+Right move to the start and end of the line. Option+Left and Option+Right move by word. Turn off to leave Cmd shortcuts to Obsidian and restore default word navigation.')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.macLineNavigation)
+				.onChange(async (value) => {
+					this.plugin.settings.macLineNavigation = value;
+					await this.plugin.saveSettings();
+				}));
 
 		new Setting(containerEl).setName('Terminal appearance').setHeading();
 
