@@ -51,6 +51,18 @@ export class CodexSessionCapture {
 		try { return fs.realpathSync(cwd); } catch { return cwd; }
 	}
 
+	/** Snapshot once before spawning. A late first prompt must reuse the original
+	 * metadata time and baseline, but check the current owners on every scan. */
+	prepareLaunch(cwd: string) {
+		const realCwd = this.resolveRealCwd(cwd);
+		const sinceMs = this.now();
+		const baseline = this.snapshotRolloutIds(realCwd, sinceMs - STAT_SKEW_MS);
+		return (claimedIds: ReadonlySet<string>) => {
+			const id = this.findNewRolloutId(realCwd, sinceMs, baseline, claimedIds);
+			return id ? { id, file: this.capturedFile(id) } : null;
+		};
+	}
+
 	snapshotRolloutIds(realCwd: string, sinceMs: number): Set<string> {
 		return new Set(
 			this.findCandidateRollouts(realCwd, sinceMs)

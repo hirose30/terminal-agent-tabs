@@ -106,6 +106,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				: undefined,
 			{
 				api: this.api,
+				agentSignalChangedAt: (id) => this.sessionManager.getSession(id)?.agentSignalChangedAtMs,
 				replyMode: (id) => this.sessionManager.getReplyMode(id),
 				now: () => Date.now(),
 				sleep: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	isAgentSignal,
 	nextAgentActivity,
 	hookActivityEvent,
 	preToolUseActivityEvent,
@@ -7,6 +8,14 @@ import {
 	isBlockedClearingInput
 } from '../AgentActivity';
 import type { AgentActivityState, SessionStatus } from '../types';
+
+it('excludes local unblock and generated titles from agent signals', () => {
+	expect(isAgentSignal('user-input')).toBe(false);
+	expect(isAgentSignal('osc-codex-idle', 'default')).toBe(false);
+	expect(isAgentSignal('osc-codex-idle', 'observed')).toBe(true);
+	expect(isAgentSignal('hook-blocked')).toBe(true);
+	expect(isAgentSignal('hook-stop')).toBe(true);
+});
 
 describe('nextAgentActivity', () => {
 	const ALL_STATES: AgentActivityState[] = ['working', 'blocked', 'idle', 'unknown'];

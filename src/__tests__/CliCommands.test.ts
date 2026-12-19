@@ -67,6 +67,7 @@ function ctxOver(api: TerminalAgentTabsApi, start = Date.parse('2026-11-26T01:00
 	return {
 		api,
 		clock,
+		agentSignalChangedAt: () => undefined,
 		replyMode: () => 'claude-stop-hook',
 		now: () => clock.t,
 		sleep: (ms) => {
@@ -125,28 +126,33 @@ describe('checkControl', () => {
 });
 
 describe('isWaitSettled', () => {
+	function settled(target: PublicSessionInfo, since?: number) {
+		const changed = target.agentActivityChangedAt;
+		return isWaitSettled(target, since, 'codex-transcript', changed ? Date.parse(changed) : undefined);
+	}
+
 	it('is not settled while working', () => {
-		expect(isWaitSettled(info({ agentActivity: 'working' }), undefined)).toBe(false);
+		expect(settled(info({ agentActivity: 'working' }), undefined)).toBe(false);
 	});
 
 	it('without since, settles on any non-working state', () => {
-		expect(isWaitSettled(info({ agentActivity: 'idle' }), undefined)).toBe(true);
-		expect(isWaitSettled(info({ agentActivity: 'blocked' }), undefined)).toBe(true);
+		expect(settled(info({ agentActivity: 'idle' }), undefined)).toBe(true);
+		expect(settled(info({ agentActivity: 'blocked' }), undefined)).toBe(true);
 	});
 
 	it('with since, needs a state change after that time', () => {
 		const since = Date.parse('2026-11-26T00:00:10.000Z');
-		expect(isWaitSettled(info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z' }), since)).toBe(false);
-		expect(isWaitSettled(info({ agentActivityChangedAt: '2026-11-26T00:00:20.000Z' }), since)).toBe(true);
-		expect(isWaitSettled(info({ agentActivityChangedAt: null }), since)).toBe(false);
+		expect(settled(info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z' }), since)).toBe(false);
+		expect(settled(info({ agentActivityChangedAt: '2026-11-26T00:00:20.000Z' }), since)).toBe(true);
+		expect(settled(info({ agentActivityChangedAt: null }), since)).toBe(false);
 	});
 
 	it('with since, also settles on a turn that ended after it without a state change', () => {
 		const since = Date.parse('2026-11-26T00:00:10.000Z');
 		const quickReply = info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z', lastTurnEndedAt: '2026-11-26T00:00:12.000Z' });
-		expect(isWaitSettled(quickReply, since)).toBe(true);
+		expect(settled(quickReply, since)).toBe(true);
 		const olderTurn = info({ agentActivityChangedAt: '2026-11-26T00:00:05.000Z', lastTurnEndedAt: '2026-11-26T00:00:06.000Z' });
-		expect(isWaitSettled(olderTurn, since)).toBe(false);
+		expect(settled(olderTurn, since)).toBe(false);
 	});
 });
 
@@ -214,6 +220,7 @@ describe('handleSend', () => {
 			await advance(ms);
 			polls++;
 			target.agentActivity = polls === 1 ? 'working' : 'idle';
+			if (polls === 2) target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
 			target.agentActivityChangedAt = new Date(ctx.clock.t).toISOString();
 		};
 		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '1000' }))).toEqual({
@@ -381,10 +388,56 @@ describe('handleRead', () => {
 });
 
 describe('handleWait', () => {
-	it('settles once the agent changes state after since', async () => {
-		const target = info({ agentActivity: 'working', agentActivityChangedAt: '2026-11-26T01:00:01.000Z' });
+	it.each(['claude-stop-hook', 'codex-transcript'] as const)('ignores key-driven unblock for %s', async mode => {
+		const target = info({ agentActivity: 'blocked', agentKind: mode === 'codex-transcript' ? 'codex' : 'claude' });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
+		ctx.replyMode = () => mode;
+		const blockedAt = ctx.now() - 1;
+		ctx.agentSignalChangedAt = () => blockedAt;
+		api.mocks.sendInput.mockImplementation((_id, key) => {
+			if (key === '\r') {
+				target.agentActivity = 'idle';
+				target.agentActivityChangedAt = new Date(ctx.now()).toISOString();
+			}
+			return true;
+		});
+		const sent = parse(await handleSend(ctx, { id: 'child', caller: 'parent', key: 'down,enter' }));
+		const since = sent.sentAt as string;
+		expect(Date.parse(target.agentActivityChangedAt ?? '')).toBeGreaterThan(Date.parse(since));
+		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '0' })).settled).toBe(false);
+	});
+
+	it('waits through Claude idle for Stop, or settles on a new question', async () => {
+		const target = info();
+		const ctx = ctxOver(fakeApi([target]));
+		const start = ctx.now();
+		const params = { id: 'child', since: new Date(start).toISOString(), timeout: '0' };
+		ctx.agentSignalChangedAt = () => start + 1;
+		target.agentActivityChangedAt = new Date(start + 1).toISOString();
+		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+		ctx.replyMode = () => 'stop-disabled';
+		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
+		ctx.replyMode = () => 'claude-stop-hook';
+		target.agentActivity = 'blocked';
+		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
+		ctx.agentSignalChangedAt = () => start;
+		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+		target.agentActivity = 'idle';
+		const advance = ctx.sleep;
+		ctx.sleep = async ms => {
+			await advance(ms);
+			if (ctx.now() - start >= 1068) target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
+		};
+		expect(parse(await handleWait(ctx, { ...params, timeout: '2000' }))).toMatchObject({ settled: true, waitedMs: 1250 });
+	});
+
+	it('settles once the agent changes state after since', async () => {
+		const target = info({ agentKind: 'codex', agentActivity: 'working', agentActivityChangedAt: '2026-11-26T01:00:01.000Z' });
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		ctx.replyMode = () => 'codex-transcript';
+		ctx.agentSignalChangedAt = () => Date.parse(target.agentActivityChangedAt ?? '');
 		const advance = ctx.sleep;
 		let polls = 0;
 		ctx.sleep = (ms) => {
@@ -527,14 +580,15 @@ describe('startup and submission', () => {
 		const advance = ctx.sleep;
 		ctx.sleep = async ms => {
 			await advance(ms);
-			target.agentActivity = 'working';
-			target.agentReadyAt = new Date(ctx.now()).toISOString();
+			target.agentActivity = target.agentReadyAt === null ? 'working' : 'idle';
+			target.agentReadyAt ??= new Date(ctx.now()).toISOString();
 		};
 		if (action === 'new') {
 			expect(parse(await handleNew(ctx, { caller: 'parent', ready: 'true' }))).toEqual({ ok: true, session: target, ready: true });
+			expect(target.agentActivity).toBe('idle');
 		} else {
 			expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toEqual({
-				ok: true, sessionId: 'child', settled: true, agentActivity: 'working', waitedMs: WAIT_POLL_MS,
+				ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 2 * WAIT_POLL_MS,
 			});
 		}
 	});
@@ -607,17 +661,17 @@ describe('handleReply', () => {
 			expect(await handleReply(ctx, { id, since: time })).toContain('no_new_reply');
 		}
 	});
-	it('retries idle Codex until a newer completion arrives', async () => {
-		const fresh = { ...reply, source: 'codex-transcript', endedAt: '2026-11-26T01:00:00.001Z', truncated: true };
+	it.each(['claude-stop-hook', 'codex-transcript'] as const)('retries idle %s until a newer completion arrives', async mode => {
+		const fresh = { ...reply, source: mode, endedAt: '2026-11-26T01:00:00.001Z', truncated: true };
 		const getLastReply = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(reply).mockResolvedValue(fresh);
 		const ctx = ctxOver(fakeApi([info()], { getLastReply }));
-		ctx.replyMode = () => 'codex-transcript';
+		ctx.replyMode = () => mode;
 		expect(parse(await handleReply(ctx, { id, since }))).toMatchObject({ ok: true, ...fresh });
 		expect(getLastReply).toHaveBeenCalledTimes(3);
 	});
-	it('bounds the first Codex completion race and skips retries without since', async () => {
+	it.each(['claude-stop-hook', 'codex-transcript'] as const)('bounds the first %s completion race and skips retries without since', async mode => {
 		const ctx = ctxOver(fakeApi([info()]));
-		ctx.replyMode = () => 'codex-transcript';
+		ctx.replyMode = () => mode;
 		const start = ctx.now();
 		expect(await handleReply(ctx, { id })).toContain('no_reply');
 		expect(ctx.now()).toBe(start);

@@ -58,6 +58,7 @@ export class CliInputError extends Error {
 
 export interface CliContext {
 	api: TerminalAgentTabsApi;
+	agentSignalChangedAt: (id: string) => number | undefined;
 	replyMode: (id: string) => ReplyMode;
 	now: () => number;
 	sleep: (ms: number) => Promise<void>;
@@ -146,15 +147,18 @@ export function checkControl(
 	return null;
 }
 
-/**
- * Whether a wait is over: the agent is not working and, with `sinceMs`, either changed
- * state or finished a turn after it. The turn end matters for quick replies, where the
- * agent goes from idle back to idle without 'working' ever being observed.
- */
-export function isWaitSettled(target: PublicSessionInfo, sinceMs: number | undefined): boolean {
+export function isWaitSettled(
+	target: PublicSessionInfo,
+	sinceMs: number | undefined,
+	mode: ReplyMode,
+	agentChangedMs: number | undefined,
+): boolean {
 	if (target.agentActivity === 'working') return false;
 	if (sinceMs === undefined) return true;
-	return hasActivityAfter(target, sinceMs);
+	if (target.lastTurnEndedAt && Date.parse(target.lastTurnEndedAt) > sinceMs) return true;
+	// Claude's idle title can precede the Stop hook that delivers the reply.
+	if (mode === 'claude-stop-hook' && target.agentActivity !== 'blocked') return false;
+	return agentChangedMs !== undefined && agentChangedMs > sinceMs;
 }
 
 function hasActivityAfter(target: PublicSessionInfo, sinceMs: number): boolean {
@@ -168,7 +172,7 @@ async function waitForReady(ctx: CliContext, id: string, timeout: number) {
 		const session = findSession(ctx.api, id);
 		if (!session) return null;
 		const waitedMs = ctx.now() - start;
-		const ready = session.agentReadyAt !== null;
+		const ready = session.agentReadyAt !== null && session.agentActivity !== 'working';
 		if (ready || session.agentKind === 'none' || waitedMs >= timeout) return { session, ready, waitedMs };
 		await ctx.sleep(Math.min(WAIT_POLL_MS, timeout - waitedMs));
 	}
@@ -312,9 +316,9 @@ export async function handleReply(ctx: CliContext, params: CliData): Promise<str
 		if (reply && (sinceMs === undefined || Date.parse(reply.endedAt) > sinceMs)) {
 			return cliOk({ sessionId: id, ...reply, agentActivity: target.agentActivity });
 		}
-		// Codex can report idle just before its first completion reaches disk.
+		// Idle can precede delivery of a Stop hook or a transcript write.
 		const remaining = deadline - ctx.now();
-		if (sinceMs !== undefined && mode === 'codex-transcript' && target.agentActivity === 'idle') {
+		if (sinceMs !== undefined && target.agentActivity === 'idle') {
 			if (remaining > 0) {
 				await ctx.sleep(Math.min(remaining, WAIT_POLL_MS));
 				continue;
@@ -347,7 +351,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 			return cliError('activity_unknown', 'this tab does not report agent activity (plain shell, or an agent TAT cannot track yet)');
 		}
 		const waitedMs = ctx.now() - startedAt;
-		if (isWaitSettled(target, sinceMs)) {
+		if (isWaitSettled(target, sinceMs, ctx.replyMode(id), ctx.agentSignalChangedAt(id))) {
 			return cliOk({ sessionId: id, settled: true, agentActivity: target.agentActivity, waitedMs });
 		}
 		if (waitedMs >= timeout) {

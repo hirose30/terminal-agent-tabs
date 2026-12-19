@@ -92,6 +92,8 @@ export interface Session {
 	readyTimeMs?: number;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
+	/** Excludes local input and generated headers, which can also change activity. */
+	agentSignalChangedAtMs?: number;
 	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
 	lastTurnEndedAt?: Date | null;
 	lastReply?: import('./PublicApi').PublicReply;

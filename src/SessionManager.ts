@@ -14,7 +14,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import { CodexSessionCapture } from './CodexSessionCapture';
-import { countBlockedSessions, nextAgentActivity } from './AgentActivity';
+import { countBlockedSessions, isAgentSignal, nextAgentActivity } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
 	Session,
@@ -32,6 +32,7 @@ export const SPECIAL_CLI_ID_DEFAULT_SHELL = '__default_shell__';
 
 /** Phase 4: cap persisted scrollback to keep plugin-dir files small. */
 const SCROLLBACK_MAX_CHARS = 400_000;
+const CODEX_CAPTURE_WINDOW_MS = 15_000;
 const DROPPED_SESSION_METADATA_TTL_MS = 5 * 60 * 1000;
 
 export type SessionChangeCallback = () => void;
@@ -54,6 +55,11 @@ export class SessionManager {
 	private pluginDir: string;
 	private changeListeners: Set<SessionChangeCallback> = new Set();
 	private readonly notifiedAgentProfiles = new Set<string>();
+	private readonly pendingCaptures = new WeakMap<Session, {
+		find: ReturnType<CodexSessionCapture['prepareLaunch']>;
+		onCaptured?: (id: string) => void;
+		pollUntil: number;
+	}>();
 	private codexSessionClaims: Map<string, string> = new Map();
 	private droppedSessionMetadata: Map<string, { codexSessionId: string; expiresAt: number }> = new Map();
 
@@ -371,38 +377,42 @@ export class SessionManager {
 	 * intact and restore falls back to `--last` (no regression). Re-runs on resume too, so a
 	 * fork-on-resume id is picked up; an append-on-resume keeps the existing id.
 	 */
-	private async captureCodexSessionId(
-		capture: CodexSessionCapture,
-		session: Session,
-		cwd: string,
-		sinceMs: number,
-		baselineIds: ReadonlySet<string>,
-		onCaptured?: (codexSessionId: string) => void
-	): Promise<void> {
-		const realCwd = capture.resolveRealCwd(cwd);
-		const deadlineMs = Date.now() + 15000;
-		while (Date.now() < deadlineMs) {
-			// Stop if the tab/session went away (closed before the rollout appeared).
-			if (this.sessions.get(session.sessionId) !== session) return;
-			const id = capture.findNewRolloutId(
-				realCwd,
-				sinceMs,
-				baselineIds,
-				this.getClaimedCodexSessionIds(session.sessionId)
-			);
-			if (id) {
-				session.codexRolloutPath = capture.capturedFile(id);
-				if (id !== session.codexSessionId) {
-					if (session.codexSessionId) this.codexSessionClaims.delete(session.codexSessionId);
-					session.codexSessionId = id;
-					this.codexSessionClaims.set(id, session.sessionId);
-					onCaptured?.(id);
-					try { this.plugin.app.workspace.requestSaveLayout(); } catch { /* ignore */ }
-					this.notifyChange();
-				}
-				return;
+	private tryCaptureCodexSessionId(session: Session): void {
+		const pending = this.pendingCaptures.get(session);
+		if (!pending || this.sessions.get(session.sessionId) !== session) return;
+		const result = pending.find(this.getClaimedCodexSessionIds(session.sessionId));
+		if (!result) return;
+		this.pendingCaptures.delete(session);
+		const { id, file } = result;
+		session.codexRolloutPath = file;
+		if (id === session.codexSessionId) return;
+		if (session.codexSessionId) this.codexSessionClaims.delete(session.codexSessionId);
+		session.codexSessionId = id;
+		this.codexSessionClaims.set(id, session.sessionId);
+		pending.onCaptured?.(id);
+		try { this.plugin.app.workspace.requestSaveLayout(); } catch { /* ignore */ }
+		this.notifyChange();
+	}
+
+	/** Extend a running poll or restart it when a late turn begins. */
+	private async captureCodexSessionId(session: Session): Promise<void> {
+		const pending = this.pendingCaptures.get(session);
+		if (!pending) return;
+		const polling = pending.pollUntil !== 0;
+		pending.pollUntil = Date.now() + CODEX_CAPTURE_WINDOW_MS;
+		if (polling) return;
+		try {
+			while (Date.now() < pending.pollUntil && this.sessions.get(session.sessionId) === session) {
+				this.tryCaptureCodexSessionId(session);
+				if (!this.pendingCaptures.has(session)) return;
+				await new Promise((resolve) => setTimeout(resolve, 1000));
 			}
-			await new Promise((resolve) => setTimeout(resolve, 1000));
+		} catch (error) {
+			if (this.isDebugEnabled()) console.debug('[TerminalAgentTabs] Codex session id capture failed:', error);
+		} finally {
+			pending.pollUntil = 0;
+			// A resumed tab with an existing ID needs only the initial fork check.
+			if (session.codexSessionId) this.pendingCaptures.delete(session);
 		}
 	}
 
@@ -574,13 +584,7 @@ export class SessionManager {
 				if (this.isDebugEnabled()) console.debug(message, error);
 			}
 		});
-		const codexCaptureStartMs = Date.now();
-		const codexBaselineIds = captureCodexSession
-			? capture.snapshotRolloutIds(
-				capture.resolveRealCwd(launchCwd),
-				codexCaptureStartMs - 2000
-			)
-			: new Set<string>();
+		const findRolloutForLaunch = captureCodexSession ? capture.prepareLaunch(launchCwd) : undefined;
 		const launchCommand = this.buildLaunchCommand(
 			profile,
 			sessionId,
@@ -671,19 +675,11 @@ export class SessionManager {
 
 		// Tier1 (Codex) B3 fix: codex assigns its own session id, so capture the id this spawn
 		// just created and store it on the session for restore-by-id. Best-effort, async.
-		if (captureCodexSession) {
-			void this.captureCodexSessionId(
-				capture,
-				session,
-				launchCwd,
-				codexCaptureStartMs,
-				codexBaselineIds,
-				onCodexSessionIdCaptured
-			).catch((error) => {
-				if (this.isDebugEnabled()) {
-					console.debug('[TerminalAgentTabs] Codex session id capture failed:', error);
-				}
+		if (findRolloutForLaunch) {
+			this.pendingCaptures.set(session, {
+				find: findRolloutForLaunch, onCaptured: onCodexSessionIdCaptured, pollUntil: 0
 			});
+			void this.captureCodexSessionId(session);
 		}
 
 		if (childProcess.stdout) {
@@ -936,6 +932,7 @@ export class SessionManager {
 		if (!session) return null;
 		const mode = this.getReplyMode(sessionId);
 		if (mode === 'claude-stop-hook') return session.lastReply ?? null;
+		if (mode === 'codex-transcript' && !session.codexSessionId) this.tryCaptureCodexSessionId(session);
 		const { codexSessionId: id, codexSessionsDir: root } = session;
 		if (mode !== 'codex-transcript' || !id || !root) return null;
 		const file = session.codexRolloutPath ?? await findRollout(root, id);
@@ -974,6 +971,12 @@ export class SessionManager {
 		if (session.agentActivity !== next) {
 			session.agentActivity = next;
 			session.agentActivityChangedAt = new Date();
+			if (isAgentSignal(event, source)) {
+				session.agentSignalChangedAtMs = session.agentActivityChangedAt.getTime();
+			}
+			if (next === 'working' && session.agentKind === 'codex' && !session.codexSessionId) {
+				void this.captureCodexSessionId(session);
+			}
 			this.notifyChange();
 		}
 	}

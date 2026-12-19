@@ -17,6 +17,8 @@ export function nextReadyTime(
 	if (deadline !== undefined && deadline <= now) return deadline;
 	switch (event) {
 		case 'osc-working':
+			// Startup spinners interrupt a pending quiet period. The next idle title restarts it.
+			return undefined;
 		case 'osc-blocked':
 		case 'screen-blocked':
 		case 'hook-blocked':

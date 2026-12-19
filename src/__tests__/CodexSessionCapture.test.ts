@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { readCodexReply } from '../CodexReply';
 import { CodexSessionCapture } from '../CodexSessionCapture';
 
 const tmpHomes: string[] = [];
@@ -46,6 +47,33 @@ function writeRollout(home: string, id: string, cwd: string, timestampMs: number
 }
 
 describe('CodexSessionCapture', () => {
+	it('recovers a launch-dated transcript written 27 seconds later with fresh claims', async () => {
+		const home = makeHome();
+		const launch = new Date(2026, 11, 20, 6, 24, 39).getTime();
+		let now = launch;
+		writeRollout(home, 'existing', home, launch);
+		const first = new CodexSessionCapture({ homeDir: home, now: () => now }).prepareLaunch(home);
+		const second = new CodexSessionCapture({ homeDir: home, now: () => now }).prepareLaunch(home);
+		const claims = new Set<string>();
+		now += 15000;
+		expect(first(claims)).toBeNull();
+		now += 12000;
+		writeRollout(home, 'late', home, launch + 2000);
+		const file = path.join(dayDir(home, launch), 'rollout-late.jsonl');
+		fs.appendFileSync(file, JSON.stringify({
+			type: 'event_msg', timestamp: new Date(now).toISOString(),
+			payload: { type: 'task_complete', last_agent_message: 'done' }
+		}) + '\n');
+		fs.utimesSync(file, new Date(now), new Date(now));
+		const match = first(claims);
+		expect(match).toEqual({ id: 'late', file });
+		claims.add('late');
+		expect(second(claims)).toBeNull();
+		writeRollout(home, 'other', home, launch + 3000);
+		expect(second(claims)?.id).toBe('other');
+		expect(await readCodexReply(file)).toMatchObject({ text: 'done' });
+	});
+
 	it('isolates baseline and capture in the specified sessions directory', () => {
 		const home = makeHome();
 		const privateHome = makeHome();

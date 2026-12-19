@@ -15,7 +15,16 @@ describe('first agent readiness', () => {
 		expect(nextReadyTime(kind, time, 'osc-working', deadline + 1)).toBe(deadline);
 	});
 
-	it.each(['osc-working', 'osc-blocked', 'screen-blocked', 'hook-blocked', 'hook-stop'] as const)('accepts %s immediately', event => {
+	it('interrupts startup quiet time for a spinner until the next idle title goes quiet', () => {
+		expect(nextReadyTime('claude', undefined, 'osc-working', 1)).toBeUndefined();
+		let time = nextReadyTime('codex', undefined, 'osc-codex-idle', 0);
+		time = nextReadyTime('codex', time, 'osc-working', 500);
+		expect(readyAt('codex', time, 3000)).toBeNull();
+		time = nextReadyTime('codex', time, 'osc-codex-idle', 3100);
+		expect(time).toBe(3100 + READY_QUIET_MS);
+	});
+
+	it.each(['osc-blocked', 'screen-blocked', 'hook-blocked', 'hook-stop'] as const)('accepts %s immediately', event => {
 		expect(nextReadyTime('claude', undefined, event, 12)).toBe(12);
 		expect(nextReadyTime('codex', 999, event, 12)).toBe(12);
 		expect(nextReadyTime('none', undefined, event, 12)).toBeUndefined();
