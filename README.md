@@ -154,7 +154,7 @@ If `obsidian-cli` is not on your `PATH`, use the absolute path `/Applications/Ob
 
 Use `obsidian-cli`, not `obsidian`. On macOS, Obsidian's app folder holds two programs: the app itself (`Obsidian`) and the command line client (`obsidian-cli`). File names on macOS ignore case, so `obsidian` runs the app program, which hands the command to the running Obsidian through a second app process. When its output goes to a pipe or a command substitution (`| jq`, `$(…)`), that process often stays running after it has printed, so the caller waits forever and the process is left behind. On Obsidian 1.15.1, `obsidian vault=<name> commands | cat` did not finish in 10 of 10 runs; `obsidian-cli vault=<name> commands | cat` finished every time. Inside a sandbox the app program also exits without any message, while `obsidian-cli` says that it cannot reach Obsidian (see [Sandboxes](#sandboxes)).
 
-Rarely, `obsidian-cli` itself also printed its JSON line and then did not exit (once in about 35 calls during testing, from an agent's shell; not reproduced in 20 further runs). A script or agent should treat the JSON line as the end of the command and run calls with a time limit.
+`obsidian-cli` itself can also print its answer and then not exit when several calls run at the same time. On Obsidian 1.15.1 this happened in about 1 of 200 overlapping calls, with Obsidian's own commands (`version`) as well as TAT's, and never in about 100 calls made one after another. The stuck process ignores a normal `kill`; only `kill -9` ends it. Run calls one at a time, and treat the JSON line as the end of the command.
 
 Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions.
 
@@ -393,7 +393,7 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_I
 
 - Every command prints one line of JSON. Check `"ok"`; the exit code is always 0.
 - Use `obsidian-cli`, never `obsidian` (it can hang when piped).
-- Treat the JSON line as the answer. Rarely, `obsidian-cli` prints it and then does not exit; run each call with a time limit (`wait` can take up to 85 seconds) and stop it if it is still running after the JSON line.
+- Run `obsidian-cli` calls one at a time, never several in parallel: overlapping calls occasionally print their JSON and never exit (stop such a process with `kill -9`). Treat the JSON line as the answer; `wait` can take up to 85 seconds.
 - If the other agent shows a question or picker, look with `read id=<sessionId>` and answer with `send ... key=down,enter`, `key=1`, or `key=esc`.
 - Only send to and close tabs you opened.
 ````
