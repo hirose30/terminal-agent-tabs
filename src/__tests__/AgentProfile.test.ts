@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { agentConfigEnv, claudeTranscriptPath, codexSessionsRoot, resolveAgentKind, resolveConfigDir, resolveResumeStrategy } from '../AgentProfile';
+import {
+	agentConfigEnv, claudeTranscriptPath, codexSessionsRoot, conversationSearchDir,
+	resolveAgentKind, resolveConfigDir, resolveResumeStrategy, shouldShowAgentNotice, shouldShowResumeWarning
+} from '../AgentProfile';
 import type { CliProfile, ResumeStrategy } from '../types';
 
 function profile(overrides: Partial<CliProfile> = {}): CliProfile {
@@ -12,7 +15,12 @@ describe('agent profile resolution', () => {
 		['codex', 'custom', 'codex'], ['/path/codex', 'custom', 'codex'], ['codex.exe', 'custom', 'codex'],
 		['/path/codex.exe', 'custom', 'codex'], ['C:\\bin\\codex.exe', 'custom', 'codex'],
 		['C:\\bin\\codex', 'custom', 'codex'], ['C:\\bin\\claude', 'custom', 'claude'],
-		['wrapper', 'codex', 'codex'], ['claude-priv', 'custom', 'none'], ['codex-priv', 'custom', 'none'],
+		['wrapper', 'codex', 'codex'], ['claude-priv', 'custom', 'claude'], ['codex-priv', 'custom', 'codex'],
+		['claude-sg', 'custom', 'claude'], ['/usr/local/bin/claude-sg', 'custom', 'claude'],
+		['CLAUDE-SG.EXE', 'custom', 'claude'], ['C:\\bin\\CODEX-PRIV.EXE', 'custom', 'codex'],
+		['claude-sg', 'codex', 'codex'], ['codex-priv', 'claude', 'claude'],
+		['agy', 'custom', 'none'], ['grok', 'custom', 'none'],
+		['cursor-agent', 'custom', 'none'], ['herdr', 'custom', 'none'],
 		['other', 'custom', 'none'], ['/bin/CODEX', 'custom', 'codex'],
 		['codex', 'claude', 'claude'], ['claude', 'codex', 'claude']
 	])('detects %s with id %s as %s', (executablePath, id, expected) => {
@@ -35,7 +43,57 @@ describe('agent profile resolution', () => {
 	});
 });
 
+describe('profile guidance', () => {
+	it.each([
+		['agy', false], ['grok', false], ['/claude-bin/other', false],
+		['my-claude', true], ['C:\\bin\\My-CODEX.exe', true]
+	] as const)('distinguishes resume guidance from launch notices for %s', (executablePath, notice) => {
+		const cli = profile({ executablePath, supportsResume: true, resumeArgs: ['--continue'] });
+		expect(shouldShowResumeWarning(cli)).toBe(true);
+		expect(shouldShowAgentNotice(cli, new Set())).toBe(notice);
+	});
+
+	it.each(['claude-squad', 'my-claude'])('respects explicit Neither for %s', (executablePath) => {
+		const cli = profile({ executablePath, agentKind: 'none', supportsResume: true });
+		expect(resolveAgentKind(cli)).toBe('none');
+		expect(shouldShowResumeWarning(cli)).toBe(true);
+		expect(shouldShowAgentNotice(cli, new Set())).toBe(false);
+	});
+
+	it('deduplicates by profile ID independently of resume support', () => {
+		const cli = profile({ executablePath: 'my-claude', agentKind: 'auto' });
+		expect(shouldShowResumeWarning(cli)).toBe(false);
+		expect(shouldShowAgentNotice(cli, new Set(['other']))).toBe(true);
+		expect(shouldShowAgentNotice(cli, new Set([cli.id]))).toBe(false);
+	});
+
+	it.each(['assign-id', 'continue-latest', 'none'] as const)('suppresses resume guidance for explicit %s', (resumeStrategy) => {
+		expect(shouldShowResumeWarning(profile({ supportsResume: true, resumeStrategy }))).toBe(false);
+	});
+
+	it.each(['claude-sg', 'codex-priv'])('needs no guidance for %s', (executablePath) => {
+		const cli = profile({ executablePath, supportsResume: true });
+		expect(shouldShowResumeWarning(cli)).toBe(false);
+		expect(shouldShowAgentNotice(cli, new Set())).toBe(false);
+	});
+});
+
 describe('conversation paths', () => {
+	it.each([
+		['claude-sg', undefined, '/home/user/.claude/projects'],
+		['claude-sg', '~/.claude-sg', '/home/user/.claude-sg/projects'],
+		['codex-priv', undefined, '/home/user/.codex/sessions'],
+		['codex-priv', '/data/private', '/data/private/sessions']
+	])('shows the search directory for %s with configDir %s', (executablePath, configDir, expected) => {
+		expect(conversationSearchDir(profile({ executablePath, configDir }), '/home/user')).toBe(expected);
+	});
+
+	it('follows saved resume strategy overrides for lookup', () => {
+		const cli = profile({ agentKind: 'claude' });
+		expect(conversationSearchDir({ ...cli, resumeStrategy: 'continue-latest' }, '/home/user')).toBe('/home/user/.codex/sessions');
+		expect(conversationSearchDir({ ...cli, resumeStrategy: 'none' }, '/home/user')).toBeUndefined();
+	});
+
 	it('defaults to each agent home independent of inherited environment', () => {
 		expect(resolveConfigDir(profile(), 'claude', '/home/user')).toBe('/home/user/.claude');
 		expect(codexSessionsRoot(profile(), '/home/user')).toBe('/home/user/.codex/sessions');
