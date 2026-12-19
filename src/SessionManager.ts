@@ -4,11 +4,11 @@ import { StringDecoder } from 'string_decoder';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { FileSystemAdapter } from 'obsidian';
+import { FileSystemAdapter, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv } from './AgentProfile';
+import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import { CodexSessionCapture } from './CodexSessionCapture';
 import { countBlockedSessions, nextAgentActivity } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
@@ -50,6 +50,7 @@ export class SessionManager {
 	private vaultPath: string;
 	private pluginDir: string;
 	private changeListeners: Set<SessionChangeCallback> = new Set();
+	private readonly notifiedAgentProfiles = new Set<string>();
 	private codexSessionClaims: Map<string, string> = new Map();
 	private droppedSessionMetadata: Map<string, { codexSessionId: string; expiresAt: number }> = new Map();
 
@@ -558,6 +559,10 @@ export class SessionManager {
 			launchCwd = this.vaultPath;
 		}
 		const profile = this.resolveCliProfile(resolvedLaunchConfig.cliId);
+		if (shouldShowAgentNotice(profile, this.notifiedAgentProfiles)) {
+			this.notifiedAgentProfiles.add(profile.id);
+			new Notice(`Could not detect the agent for ${profile.displayName}. If this command runs Claude Code or Codex, choose that agent kind in the profile settings.`);
+		}
 		const captureCodexSession = this.resolveResumeStrategy(profile) === 'continue-latest';
 		const capture = new CodexSessionCapture({
 			sessionsDir: codexSessionsRoot(profile, os.homedir()),
