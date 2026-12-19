@@ -2,6 +2,55 @@
 
 All notable changes to Terminal Agent Tabs are documented here.
 
+## 1.3.0 - 2026-12-19
+
+### Added
+
+- **Codex activity.** Codex tabs now show working, idle and waiting for
+  approval (red), read from Codex's terminal title. Previously a Codex tab
+  turned yellow at its first turn and stayed yellow.
+- **Agent kind and configuration directory per CLI profile.** Wrapper
+  commands such as `claude-priv` or `codex-priv` can be marked as Claude or
+  Codex, so they get conversation resume, Claude hooks and Codex detection.
+  The configuration directory tells TAT where the agent stores
+  conversations, and an absolute non-default directory is also passed to
+  plain `claude` / `codex` at launch.
+- **Option to turn off the WebGL renderer.** If text in several tabs
+  becomes garbled (a known xterm.js issue with a shared glyph cache, common
+  with Japanese and other CJK text), turn off "Use WebGL renderer" to fall
+  back to the DOM renderer. Takes effect on open tabs.
+- **Public API (experimental).** A small API at
+  `app.plugins.plugins["terminal-agent-tabs"].api` lets other plugins and
+  `obsidian eval` list sessions with their activity, open a tab and type
+  into a session. Every tab also gets `TAT_SESSION_ID`, so a program can
+  tell which tab it runs in. The API may still change in 1.4.0.
+
+### Changed
+
+- **Auto detect recognises wrappers.** Executables whose name starts with
+  `claude-` or `codex-` are detected as Claude or Codex. The settings now
+  show what Auto detect decided and where TAT looks for conversations, and
+  remind you when a profile can only resume by passing resume args. A
+  profile whose command looks like Claude or Codex but is not detected shows
+  a notice once when it starts a tab.
+- **Send selection** adds a newline after the closing code fence and then
+  focuses the target session's tab.
+
+### Fixed
+
+- **Claude tabs show "working" again.** Recent Claude Code versions
+  (2.1.353 tested) show `◐◑◒◓` while working, which TAT did not recognise,
+  so Claude tabs never turned yellow.
+- **Codex approval notifications.** "Needs input", the warning icon on the
+  session card and the sound now appear while Codex waits for approval.
+  They were suppressed because Codex keeps rewriting its title during the
+  prompt.
+- **Variables from the launching session no longer leak into tabs.** When
+  Obsidian was started from a terminal, tabs inherited that session's
+  identity variables (for example `CLAUDE_CODE_CHILD_SESSION`, `HERDR_*`,
+  `TMUX`, `TERM_PROGRAM`). Claude Code then stopped saving the tab's
+  conversations. TAT now removes them before starting a tab.
+
 ## 1.2.1 - 2026-08-15
 
 ### Fixed

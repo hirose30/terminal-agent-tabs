@@ -106,6 +106,8 @@ The plugin exposes a small, versioned API for reading and driving sessions from 
 app.plugins.plugins["terminal-agent-tabs"].api
 ```
 
+> **Experimental in 1.3.0.** The members and fields below may still change in 1.4.0. The compatibility promise under [Stability](#stability) starts with 1.4.0.
+
 | Member | Type | Description |
 |--------|------|-------------|
 | `version` | `number` | API version. Currently `1`. |
@@ -214,7 +216,7 @@ Any code that runs inside Obsidian can use the API: other plugins, and any progr
 
 ### Stability
 
-The API object and the `PublicSessionInfo` shape above are a compatibility promise:
+In 1.3.0 the API is experimental: anything above may change in 1.4.0, without a change of `version`. Starting with 1.4.0, the API object and the `PublicSessionInfo` shape are a compatibility promise:
 
 - Within a `version`, the documented members and fields will not be removed, renamed, or change type.
 - New fields or members may be added without changing `version`. Ignore fields you don't recognize.
