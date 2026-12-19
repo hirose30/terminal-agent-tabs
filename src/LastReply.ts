@@ -4,6 +4,11 @@ export type ReplyMode = PublicReply['source'] | 'stop-disabled' | 'unsupported';
 
 const MAX_REPLY_BYTES = 1024 * 1024;
 
+export function stopCompletion(text: string | undefined, loggedAtMs: number | undefined, readAtMs: number) {
+	const endedAt = new Date(loggedAtMs ?? readAtMs);
+	return { endedAt, reply: text === undefined ? undefined : makeReply(text, endedAt, 'claude-stop-hook') };
+}
+
 export function makeReply(text: string, endedAt: Date, source: PublicReply['source']): PublicReply {
 	const iso = endedAt.toISOString();
 	if (Buffer.byteLength(text) <= MAX_REPLY_BYTES) return { text, endedAt: iso, source };

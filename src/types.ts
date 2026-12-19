@@ -89,7 +89,7 @@ export interface Session {
 	headerText: string;
 	status: SessionStatus;
 	agentKind: ResolvedAgentKind;
-	readyTimeMs?: number;
+	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
 	/** Excludes local input and generated headers, which can also change activity. */

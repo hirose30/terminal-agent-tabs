@@ -27,6 +27,7 @@ export const CLI_COMMAND_PREFIX = 'terminal-agent-tabs';
 export const WAIT_DEFAULT_TIMEOUT_MS = 60_000;
 export const WAIT_MAX_TIMEOUT_MS = 85_000;
 export const WAIT_POLL_MS = 250;
+export const STOP_GRACE_MS = 5000;
 export const NEW_READY_TIMEOUT_MS = 30_000;
 export const SUBMIT_CONFIRM_MS = 5000;
 export const SUBMIT_POLL_MS = 200;
@@ -152,13 +153,15 @@ export function isWaitSettled(
 	sinceMs: number | undefined,
 	mode: ReplyMode,
 	agentChangedMs: number | undefined,
+	now: number,
 ): boolean {
 	if (target.agentActivity === 'working') return false;
 	if (sinceMs === undefined) return true;
 	if (target.lastTurnEndedAt && Date.parse(target.lastTurnEndedAt) > sinceMs) return true;
-	// Claude's idle title can precede the Stop hook that delivers the reply.
-	if (mode === 'claude-stop-hook' && target.agentActivity !== 'blocked') return false;
-	return agentChangedMs !== undefined && agentChangedMs > sinceMs;
+	if (agentChangedMs === undefined || agentChangedMs <= sinceMs) return false;
+	if (mode !== 'claude-stop-hook' || target.agentActivity === 'blocked') return true;
+	// Interrupted turns and some slash commands go idle without a Stop.
+	return target.agentActivity === 'idle' && now - agentChangedMs >= STOP_GRACE_MS;
 }
 
 function hasActivityAfter(target: PublicSessionInfo, sinceMs: number): boolean {
@@ -351,7 +354,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 			return cliError('activity_unknown', 'this tab does not report agent activity (plain shell, or an agent TAT cannot track yet)');
 		}
 		const waitedMs = ctx.now() - startedAt;
-		if (isWaitSettled(target, sinceMs, ctx.replyMode(id), ctx.agentSignalChangedAt(id))) {
+		if (isWaitSettled(target, sinceMs, ctx.replyMode(id), ctx.agentSignalChangedAt(id), ctx.now())) {
 			return cliOk({ sessionId: id, settled: true, agentActivity: target.agentActivity, waitedMs });
 		}
 		if (waitedMs >= timeout) {

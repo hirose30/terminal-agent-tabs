@@ -330,7 +330,7 @@ export function toPublicSessionInfo(session: Session, openedBy: string | null = 
 		cliId: session.cliId,
 		status: session.status,
 		agentKind: session.agentKind,
-		agentReadyAt: readyAt(session.agentKind, session.readyTimeMs, Date.now()),
+		agentReadyAt: readyAt(session.agentKind, session.readiness, Date.now()),
 		agentActivity: session.agentActivity,
 		agentActivityChangedAt: session.agentActivityChangedAt ? session.agentActivityChangedAt.toISOString() : null,
 		lastTurnEndedAt: session.lastTurnEndedAt ? session.lastTurnEndedAt.toISOString() : null,

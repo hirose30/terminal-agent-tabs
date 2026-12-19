@@ -15,9 +15,11 @@ it keeps the legacy output format.
 import sys
 import json
 import os
+import time
 
 
 def main():
+    logged_at = int(time.time() * 1000)
     tat_session_id = None
     positional = []
     args = sys.argv[1:]
@@ -46,6 +48,7 @@ def main():
         data = {"raw": data}
 
     data["hook"] = hook_type
+    data["tat_logged_at"] = logged_at
     if tat_session_id:
         data["tat_session_id"] = tat_session_id
 

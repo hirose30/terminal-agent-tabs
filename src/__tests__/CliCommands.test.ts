@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	CLI_COMMAND_PREFIX,
 	CLI_COMMANDS,
+	STOP_GRACE_MS,
 	SUBMIT_CONFIRM_MS,
 	SUBMIT_POLL_MS,
 	WAIT_DEFAULT_TIMEOUT_MS,
@@ -22,6 +23,8 @@ import {
 	type CliCommandSpec,
 	type CliContext,
 } from '../CliCommands';
+import { parseHookLine } from '../HookEventMonitor';
+import { stopCompletion } from '../LastReply';
 import type { PublicSessionInfo, TerminalAgentTabsApi } from '../PublicApi';
 
 function info(overrides: Partial<PublicSessionInfo> = {}): PublicSessionInfo {
@@ -128,7 +131,7 @@ describe('checkControl', () => {
 describe('isWaitSettled', () => {
 	function settled(target: PublicSessionInfo, since?: number) {
 		const changed = target.agentActivityChangedAt;
-		return isWaitSettled(target, since, 'codex-transcript', changed ? Date.parse(changed) : undefined);
+		return isWaitSettled(target, since, 'codex-transcript', changed ? Date.parse(changed) : undefined, Date.now());
 	}
 
 	it('is not settled while working', () => {
@@ -406,6 +409,49 @@ describe('handleWait', () => {
 		const since = sent.sentAt as string;
 		expect(Date.parse(target.agentActivityChangedAt ?? '')).toBeGreaterThan(Date.parse(since));
 		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '0' })).settled).toBe(false);
+	});
+
+	it('settles after five seconds of agent idle without Stop, even across wait calls', async () => {
+		const target = info();
+		const ctx = ctxOver(fakeApi([target]));
+		const start = ctx.now();
+		const params = { id: 'child', since: new Date(start).toISOString(), timeout: '0' };
+		const idleAt = start + 100;
+		ctx.agentSignalChangedAt = () => idleAt;
+		ctx.clock.t = idleAt + STOP_GRACE_MS - 1;
+		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+		ctx.clock.t++;
+		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
+		expect(parse(await handleReply(ctx, params))).toMatchObject({ error: { code: 'no_new_reply' } });
+		ctx.agentSignalChangedAt = () => start;
+		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+	});
+
+	it('does not credit a previous Stop read after Enter to the new request', async () => {
+		const target = info();
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		const sentMs = ctx.now();
+		const since = new Date(sentMs).toISOString();
+		const advance = ctx.sleep;
+		ctx.sleep = async ms => {
+			await advance(ms);
+			if (target.lastTurnEndedAt) return;
+			const hook = parseHookLine(JSON.stringify({
+				hook: 'Stop', tat_logged_at: sentMs - 100, last_assistant_message: 'previous answer',
+			}));
+			const stop = stopCompletion(hook?.lastAssistantMessage, hook?.loggedAtMs, ctx.now());
+			target.lastTurnEndedAt = stop.endedAt.toISOString();
+			ctx.api = fakeApi([target], { getLastReply: () => Promise.resolve(stop.reply) });
+			expect(stopCompletion('legacy', undefined, ctx.now()).endedAt.getTime()).toBe(ctx.now());
+		};
+		const sent = await handleSend(ctx, { caller: 'parent', id: 'child', text: 'new task' });
+		expect(parse(sent)).toMatchObject({ error: { code: 'not_submitted' } });
+		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '0' })).settled).toBe(false);
+		expect(parse(await handleReply(ctx, { id: 'child', since }))).toMatchObject({ error: { code: 'no_new_reply' } });
+		expect(parse(await handleReply(ctx, { id: 'child' }))).toMatchObject({
+			text: 'previous answer', endedAt: new Date(sentMs - 100).toISOString(),
+		});
 	});
 
 	it('waits through Claude idle for Stop, or settles on a new question', async () => {

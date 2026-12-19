@@ -458,7 +458,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 			if (activityEvent) {
 				// Never attach reply text to a heuristic fallback tab.
 				const reply = targetSessionId === event.tatSessionId ? event.lastAssistantMessage : undefined;
-				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent, { reply });
+				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent, { reply, loggedAtMs: event.loggedAtMs });
 			}
 		}
 

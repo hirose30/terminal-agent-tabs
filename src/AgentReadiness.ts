@@ -2,39 +2,43 @@ import type { AgentActivityEvent } from './AgentActivity';
 import type { ResolvedAgentKind } from './AgentProfile';
 
 export const READY_QUIET_MS = 1000;
+export const READY_MAX_SETTLE_MS = 5000;
 
-/**
- * The first idle title starts a quiet period. Store its deadline so snapshots
- * need no timers. Once reached, even output before the next poll cannot undo it.
- */
+export interface Readiness {
+	deadline: number;
+	idleSince: number;
+}
+
+/** Track the first idle title independently of redraws. Once the deadline
+ * passes, even output before the next snapshot cannot undo readiness. */
 export function nextReadyTime(
 	kind: ResolvedAgentKind,
-	deadline: number | undefined,
+	state: Readiness | undefined,
 	event: AgentActivityEvent | 'output',
 	now: number,
-): number | undefined {
+): Readiness | undefined {
 	if (kind === 'none') return undefined;
-	if (deadline !== undefined && deadline <= now) return deadline;
+	if (state && state.deadline <= now) return state;
 	switch (event) {
 		case 'osc-working':
-			// Startup spinners interrupt a pending quiet period. The next idle title restarts it.
 			return undefined;
 		case 'osc-blocked':
 		case 'screen-blocked':
 		case 'hook-blocked':
 		case 'hook-stop':
-			return now;
+			return { deadline: now, idleSince: now };
 		case 'osc-idle':
 		case 'osc-codex-idle':
-			return now + READY_QUIET_MS;
-		case 'output':
-			return deadline === undefined ? undefined : now + READY_QUIET_MS;
+		case 'output': {
+			if (!state && event === 'output') return undefined;
+			const idleSince = state?.idleSince ?? now;
+			return { idleSince, deadline: Math.min(now + READY_QUIET_MS, idleSince + READY_MAX_SETTLE_MS) };
+		}
 		default:
-			return deadline;
+			return state;
 	}
 }
 
-export function readyAt(kind: ResolvedAgentKind, deadline: number | undefined, now: number): string | null {
-	return kind !== 'none' && deadline !== undefined && deadline <= now
-		? new Date(deadline).toISOString() : null;
+export function readyAt(kind: ResolvedAgentKind, state: Readiness | undefined, now: number): string | null {
+	return kind !== 'none' && state && state.deadline <= now ? new Date(state.deadline).toISOString() : null;
 }

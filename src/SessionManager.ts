@@ -2,7 +2,7 @@ import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
 import { findRollout, readCodexReply } from './CodexReply';
-import { makeReply, type ReplyMode } from './LastReply';
+import { stopCompletion, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -13,7 +13,7 @@ import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
-import { CodexSessionCapture } from './CodexSessionCapture';
+import { CodexSessionCapture, type CodexLaunch } from './CodexSessionCapture';
 import { countBlockedSessions, isAgentSignal, nextAgentActivity } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
@@ -56,7 +56,8 @@ export class SessionManager {
 	private changeListeners: Set<SessionChangeCallback> = new Set();
 	private readonly notifiedAgentProfiles = new Set<string>();
 	private readonly pendingCaptures = new WeakMap<Session, {
-		find: ReturnType<CodexSessionCapture['prepareLaunch']>;
+		capture: CodexSessionCapture;
+		launch: CodexLaunch;
 		onCaptured?: (id: string) => void;
 		pollUntil: number;
 	}>();
@@ -380,7 +381,12 @@ export class SessionManager {
 	private tryCaptureCodexSessionId(session: Session): void {
 		const pending = this.pendingCaptures.get(session);
 		if (!pending || this.sessions.get(session.sessionId) !== session) return;
-		const result = pending.find(this.getClaimedCodexSessionIds(session.sessionId));
+		const peers: CodexLaunch[] = [];
+		for (const other of this.sessions.values()) {
+			const peer = this.pendingCaptures.get(other);
+			if (other !== session && peer && other.status === 'running') peers.push(peer.launch);
+		}
+		const result = pending.capture.findForLaunch(pending.launch, this.getClaimedCodexSessionIds(session.sessionId), peers);
 		if (!result) return;
 		this.pendingCaptures.delete(session);
 		const { id, file } = result;
@@ -584,7 +590,6 @@ export class SessionManager {
 				if (this.isDebugEnabled()) console.debug(message, error);
 			}
 		});
-		const findRolloutForLaunch = captureCodexSession ? capture.prepareLaunch(launchCwd) : undefined;
 		const launchCommand = this.buildLaunchCommand(
 			profile,
 			sessionId,
@@ -606,6 +611,7 @@ export class SessionManager {
 		const stderrDecoder = new StringDecoder('utf8');
 		const defaultHeader = `${profile.displayName} Session`;
 
+		const launch = captureCodexSession ? capture.prepareLaunch(launchCwd) : undefined;
 		try {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
@@ -675,16 +681,16 @@ export class SessionManager {
 
 		// Tier1 (Codex) B3 fix: codex assigns its own session id, so capture the id this spawn
 		// just created and store it on the session for restore-by-id. Best-effort, async.
-		if (findRolloutForLaunch) {
+		if (launch) {
 			this.pendingCaptures.set(session, {
-				find: findRolloutForLaunch, onCaptured: onCodexSessionIdCaptured, pollUntil: 0
+				capture, launch, onCaptured: onCodexSessionIdCaptured, pollUntil: 0
 			});
 			void this.captureCodexSessionId(session);
 		}
 
 		if (childProcess.stdout) {
 			childProcess.stdout.on('data', (data: Buffer) => {
-				session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, 'output', Date.now());
+				session.readiness = nextReadyTime(session.agentKind, session.readiness, 'output', Date.now());
 				const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
 				if (session.debugStream) {
 					session.debugStream.write(`\n[${new Date().toISOString()}] STDOUT ${chunk.length} bytes\n`);
@@ -698,7 +704,7 @@ export class SessionManager {
 
 		if (childProcess.stderr) {
 			childProcess.stderr.on('data', (data: Buffer) => {
-				session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, 'output', Date.now());
+				session.readiness = nextReadyTime(session.agentKind, session.readiness, 'output', Date.now());
 				const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
 				if (session.debugStream) {
 					session.debugStream.write(`\n[${new Date().toISOString()}] STDERR ${chunk.length} bytes\n`);
@@ -749,7 +755,7 @@ export class SessionManager {
 			childProcess.stdin.on('close', () => {
 				if (session.status === 'running') {
 					session.status = 'exited';
-					if (session.readyTimeMs !== undefined && session.readyTimeMs > Date.now()) session.readyTimeMs = undefined;
+					if (session.readiness !== undefined && session.readiness.deadline > Date.now()) session.readiness = undefined;
 					// This path keeps the session in the map (no dropSession),
 					// so a stale working/blocked would otherwise survive exit.
 					session.agentActivity = 'unknown';
@@ -907,6 +913,8 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
+				const pending = this.pendingCaptures.get(session);
+				if (pending && data.includes('\r')) pending.launch.enterMs ??= Date.now();
 			} catch {
 				// stdin may be closed
 			}
@@ -951,30 +959,33 @@ export class SessionManager {
 	updateSessionActivity(
 		sessionId: string,
 		event: AgentActivityEvent,
-		{ source, reply }: { source?: 'observed' | 'default'; reply?: string } = {}
+		{ source, reply, loggedAtMs }: { source?: 'observed' | 'default'; reply?: string; loggedAtMs?: number } = {}
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
 		// A turn that ends while already idle (a quick reply whose spinner was never seen)
 		// changes no state, so record the turn end itself for API callers waiting on a reply.
 		if (event === 'hook-stop') {
-			session.lastTurnEndedAt = new Date();
-			if (reply !== undefined && this.getReplyMode(sessionId) === 'claude-stop-hook') {
-				session.lastReply = makeReply(reply, session.lastTurnEndedAt, 'claude-stop-hook');
-			}
+			const stop = stopCompletion(reply, loggedAtMs, Date.now());
+			if (session.lastTurnEndedAt && stop.endedAt < session.lastTurnEndedAt) return;
+			session.lastTurnEndedAt = stop.endedAt;
+			if (stop.reply && this.getReplyMode(sessionId) === 'claude-stop-hook') session.lastReply = stop.reply;
+			// A delayed Stop must not clear a newer spinner or permission prompt.
+			if (session.agentActivityChangedAt && stop.endedAt < session.agentActivityChangedAt) return;
 		}
 		// A generated Codex tab label also parses as idle, even before the first PTY byte.
 		if (source !== 'default' && session.status === 'running') {
-			session.readyTimeMs = nextReadyTime(session.agentKind, session.readyTimeMs, event, Date.now());
+			session.readiness = nextReadyTime(session.agentKind, session.readiness, event, Date.now());
 		}
 		const next = nextAgentActivity(session.agentActivity, event);
 		if (session.agentActivity !== next) {
 			session.agentActivity = next;
-			session.agentActivityChangedAt = new Date();
-			if (isAgentSignal(event, source)) {
-				session.agentSignalChangedAtMs = session.agentActivityChangedAt.getTime();
-			}
-			if (next === 'working' && session.agentKind === 'codex' && !session.codexSessionId) {
+			session.agentActivityChangedAt = new Date(loggedAtMs ?? Date.now());
+			session.agentSignalChangedAtMs = isAgentSignal(event, source)
+				? session.agentActivityChangedAt.getTime() : undefined;
+			const pending = this.pendingCaptures.get(session);
+			if (next === 'working' && pending && session.agentKind === 'codex' && !session.codexSessionId) {
+				pending.launch.workingMs = session.agentActivityChangedAt.getTime();
 				void this.captureCodexSessionId(session);
 			}
 			this.notifyChange();

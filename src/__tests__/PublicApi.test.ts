@@ -119,8 +119,8 @@ describe('toPublicSessionInfo', () => {
 	});
 
 	it('exposes the first ready time for a custom agent profile', () => {
-		const readyTimeMs = Date.parse('2026-10-12T08:00:06.000Z');
-		const session = makeSession({ cliId: 'custom', agentKind: 'codex', readyTimeMs });
+		const deadline = Date.parse('2026-10-12T08:00:06.000Z');
+		const session = makeSession({ cliId: 'custom', agentKind: 'codex', readiness: { deadline, idleSince: deadline } });
 		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind: 'codex', agentReadyAt: '2026-10-12T08:00:06.000Z' });
 	});
 

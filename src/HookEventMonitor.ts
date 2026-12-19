@@ -22,6 +22,8 @@ export interface HookEvent {
 	rawNotificationType?: string;
 	/** tool_name from a PreToolUse payload (e.g. 'AskUserQuestion'), if present. */
 	toolName?: string;
+	/** Epoch milliseconds at relay receipt. Older relays omit this. */
+	loggedAtMs?: number;
 	lastAssistantMessage?: string;
 }
 
@@ -220,6 +222,9 @@ export function parseHookLine(line: string): HookEvent | null {
 	// The relay writes the Claude Code hook payload verbatim, so session_id
 	// and notification_type ride along when the CLI provides them.
 	// tat_session_id is the relay's own addition (--tat-session flag).
+	const loggedAt = payload.tat_logged_at;
+	const loggedAtMs = typeof loggedAt === 'number' && Number.isSafeInteger(loggedAt)
+		&& loggedAt >= 0 && Number.isFinite(new Date(loggedAt).getTime()) ? loggedAt : undefined;
 	const tatSessionId =
 		(typeof payload.tat_session_id === 'string' && payload.tat_session_id.trim()) || undefined;
 	const agentSessionId =
@@ -239,6 +244,7 @@ export function parseHookLine(line: string): HookEvent | null {
 		message,
 		source,
 		tatSessionId,
+		loggedAtMs,
 		agentSessionId,
 		rawNotificationType,
 		toolName,

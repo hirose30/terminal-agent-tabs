@@ -71,14 +71,14 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 |------|--------------|
 | `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
-| `CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
+| `CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
 | `OscParser.ts` | OSC sequence parsing, split-chunk buffering, reset, per-agent title activity |
 | `TerminalKeys.ts` | `TerminalKeys.test.ts` covers shortcut bytes, settings, platform, modifiers, IME and event phases |
-| `AgentReadiness.ts` | First idle title, output quiet period, startup spinners, blocked and Stop signals and unsupported kinds |
-| `CliCommands.ts` | Startup waits, Stop and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
+| `AgentReadiness.ts` | First idle title, output quiet period, redraw cap, startup spinners, blocked and Stop signals and unsupported kinds |
+| `CliCommands.ts` | Startup waits, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers) |
-| `HookEventMonitor.ts` | `classifyHookEvent()` — event classification logic |
+| `HookEventMonitor.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |

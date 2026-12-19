@@ -77,6 +77,14 @@ describe('classifyHookEvent()', () => {
 });
 
 describe('parseHookLine()', () => {
+	it('accepts relay epoch milliseconds and ignores absent or invalid times', () => {
+		const parse = (tat_logged_at?: unknown) => parseHookLine(JSON.stringify({ hook: 'Stop', tat_logged_at }));
+		expect(parse(1797791077821)?.loggedAtMs).toBe(1797791077821);
+		for (const value of [undefined, null, '1234', -1, 1.5, Number.MAX_SAFE_INTEGER]) {
+			expect(parse(value)?.loggedAtMs).toBeUndefined();
+		}
+	});
+
 	it('parses a real-shape Notification line with session_id and notification_type', () => {
 		const line = JSON.stringify({
 			session_id: '8376e8e9-eb69-4f04-ab04-fd9d4b8aad48',
