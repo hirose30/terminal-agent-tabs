@@ -11,6 +11,8 @@ export interface LegacySettingsShape {
 	cliProfiles?: unknown;
 	defaultCliKind?: string;
 	defaultCliId?: string;
+	shiftEnterNewline?: boolean;
+	macLineNavigation?: boolean;
 	defaultFontSize?: number;
 	terminalFontFamily?: string;
 	terminalCustomGlyphs?: boolean;

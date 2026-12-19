@@ -72,7 +72,8 @@ export function nextAgentActivity(
 /**
  * Whether a chunk of terminal input is a deliberate answer that should clear
  * 'blocked' (fire 'user-input'): it contains Enter (\r), or is exactly a
- * lone Esc (the cancel key).
+ * lone Esc (the cancel key). Option+Enter (Esc then Return) inserts a
+ * line break while editing, so exclude that exact sequence.
  *
  * xterm's onData is NOT keystrokes-only. Claude Code enables focus
  * reporting, so merely focusing/blurring the tab emits \x1b[I / \x1b[O —
@@ -84,7 +85,7 @@ export function nextAgentActivity(
  * their rendered screen.
  */
 export function isBlockedClearingInput(data: string): boolean {
-	return data.includes('\r') || data === '\x1b';
+	return (data !== '\x1b\r' && data.includes('\r')) || data === '\x1b';
 }
 
 /**

@@ -21,6 +21,14 @@ An Obsidian plugin that lets you run multiple agent CLI sessions (Claude Code, C
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
 
+### Keyboard
+
+Both keyboard settings are on by default. Changes under **Keyboard** apply to open tabs.
+
+- **Shift+Enter** sends Option+Enter (Esc then Return), which inserts a new line in Claude Code. Turn off **Shift+Enter inserts a new line** to submit like Enter.
+- **Cmd+Left / Cmd+Right** move to the start or end of the line on macOS. Turn off **macOS line navigation keys** to leave these shortcuts to Obsidian.
+- **Option+Left / Option+Right** move one word at a time on macOS in programs that support these shortcuts. Turning off **macOS line navigation keys** restores xterm’s default Option+Arrow behavior.
+
 ## Requirements
 
 - Obsidian Desktop 1.0.0+

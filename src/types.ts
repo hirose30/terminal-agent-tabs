@@ -108,6 +108,8 @@ export interface Session {
 }
 
 export interface ClaudeCodeTabsSettings {
+	shiftEnterNewline: boolean;
+	macLineNavigation: boolean;
 	defaultFontSize: number;
 	terminalFontFamily: string;
 	terminalCustomGlyphs: boolean;
@@ -162,6 +164,8 @@ export interface AgentNotification {
 export const DEFAULT_TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Courier New", monospace';
 
 export const DEFAULT_SETTINGS: ClaudeCodeTabsSettings = {
+	shiftEnterNewline: true,
+	macLineNavigation: true,
 	defaultFontSize: 14,
 	terminalFontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
 	terminalCustomGlyphs: true,

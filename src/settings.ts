@@ -257,6 +257,28 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 					});
 			});
 
+		new Setting(containerEl).setName('Keyboard').setHeading();
+
+		new Setting(containerEl)
+			.setName('Shift+Enter inserts a new line')
+			.setDesc('Sends Option+Enter (Esc then Return), which Claude Code reads as a new line. Turn off to make Shift+Enter submit like Enter.')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.shiftEnterNewline)
+				.onChange(async (value) => {
+					this.plugin.settings.shiftEnterNewline = value;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('macOS line navigation keys')
+			.setDesc('Cmd+Left and Cmd+Right move to the start and end of the line. Option+Left and Option+Right move by word. Turn off to leave Cmd shortcuts to Obsidian and restore default word navigation.')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.macLineNavigation)
+				.onChange(async (value) => {
+					this.plugin.settings.macLineNavigation = value;
+					await this.plugin.saveSettings();
+				}));
+
 		new Setting(containerEl).setName('Terminal appearance').setHeading();
 
 		const ghosttyThemes = listGhosttyThemes();
