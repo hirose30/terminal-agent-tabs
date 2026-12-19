@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf, Menu, Modal, App, Notice, ViewStateResult } from 'obsidian';
+import { ItemView, WorkspaceLeaf, Menu, Modal, App, Notice, Platform, ViewStateResult } from 'obsidian';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
@@ -7,10 +7,15 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import type ClaudeCodeTabsPlugin from './main';
 import type { ExplicitTabLaunch, StartMode, TabLaunchConfig } from './types';
 import { OscParser, parseTitleActivity } from './OscParser';
+import { terminalKeyInput } from './TerminalKeys';
 import { isBlockedClearingInput } from './AgentActivity';
 import { buildTerminalTheme, increaseFontSize, decreaseFontSize } from './TerminalTheme';
 import { buildPersistedSessionState, parsePersistedSessionState } from './PersistedSessionState';
 import { stripPrivateModeSequences } from './utils';
+
+// xterm 5.5 common/Platform ignores navigator.platform in a Node-enabled
+// renderer. In that case its Option+Arrow handling uses Ctrl+Arrow bytes.
+const xtermUsesNodePlatform = typeof process !== 'undefined' && 'title' in process;
 
 /** Electron module shape exposed via window.require('electron') in Obsidian desktop */
 interface ElectronModule {
@@ -298,7 +303,15 @@ export class ClaudeSessionView extends ItemView {
 			if (event.key === 'Escape') {
 				event.stopPropagation();
 			}
-			return true;
+			const data = terminalKeyInput(event, this.plugin.settings, Platform.isMacOS, xtermUsesNodePlatform);
+			if (data === null) return true;
+
+			// Returning false skips xterm's keydown. Cancel the browser's
+			// default too so Enter cannot generate a second input via keypress.
+			event.preventDefault();
+			event.stopPropagation();
+			this.terminal?.input(data, true);
+			return false;
 		});
 
 		this.registerOsc52ClipboardSync();

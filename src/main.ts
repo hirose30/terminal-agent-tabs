@@ -316,6 +316,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		}
 
 		this.settings = {
+			shiftEnterNewline: loaded.shiftEnterNewline ?? DEFAULT_SETTINGS.shiftEnterNewline,
+			macLineNavigation: loaded.macLineNavigation ?? DEFAULT_SETTINGS.macLineNavigation,
 			defaultFontSize: loaded.defaultFontSize ?? DEFAULT_SETTINGS.defaultFontSize,
 			terminalFontFamily: sanitizeTerminalFontFamily(loaded.terminalFontFamily),
 			terminalCustomGlyphs: sanitizeTerminalCustomGlyphs(loaded.terminalCustomGlyphs),

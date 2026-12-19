@@ -143,7 +143,12 @@ describe('isBlockedClearingInput', () => {
 	});
 
 	it('accepts input containing Enter (typed answer + submit)', () => {
-		expect(isBlockedClearingInput('x\r')).toBe(true);
+		expect(isBlockedClearingInput('abc\r')).toBe(true);
+	});
+
+	it('keeps blocked for an editing newline alone', () => {
+		expect(isBlockedClearingInput('\x1b\r')).toBe(false);
+		expect(isBlockedClearingInput('abc\x1b\r')).toBe(true);
 	});
 
 	it('accepts a lone Esc (cancel key)', () => {
