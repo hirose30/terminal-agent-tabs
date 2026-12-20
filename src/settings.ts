@@ -1,5 +1,5 @@
 import * as os from 'os';
-import { conversationSearchDir, resolveAgentKind, shouldShowResumeWarning } from './AgentProfile';
+import { conversationSearchDir, resolveAgentKind, shouldShowResumeWarning, supportsConfigDir } from './AgentProfile';
 import type { AgentKind } from './types';
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
@@ -137,13 +137,12 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}));
 
+			const agentLabels = { claude: 'Claude', codex: 'Codex', none: 'None', grok: 'Grok', agy: 'agy' };
 			const agentSetting = new Setting(containerEl)
 				.setName('Agent kind')
 				.addDropdown((dropdown) => dropdown
 					.addOption('auto', 'Auto detect')
-					.addOption('claude', 'Claude')
-					.addOption('codex', 'Codex')
-					.addOption('none', 'Neither')
+					.addOptions(agentLabels)
 					.setValue(profile.agentKind ?? 'auto')
 					.onChange(async (value) => {
 						profile.agentKind = value as AgentKind;
@@ -154,14 +153,14 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 			const configDirContainer = containerEl.createDiv();
 			const renderAgentSettings = () => {
 				const kind = resolveAgentKind(profile);
-				const label = { claude: 'Claude', codex: 'Codex', none: 'Neither' }[kind];
+				const label = agentLabels[kind];
 				const description = 'Controls conversation resume, Claude hooks, and screen detection.';
 				agentSetting.setDesc((profile.agentKind ?? 'auto') === 'auto'
 					? `Auto detect: ${label}. ${description}` : description);
 				resumeWarning.toggleClass('is-hidden', !shouldShowResumeWarning(profile));
 
 				configDirContainer.empty();
-				if (kind === 'none') return;
+				if (!supportsConfigDir(kind)) return;
 				const configSetting = new Setting(configDirContainer)
 					.setName('Configuration directory')
 					.addText((text) => text

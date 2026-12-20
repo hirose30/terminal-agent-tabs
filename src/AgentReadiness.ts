@@ -4,6 +4,10 @@ import type { ResolvedAgentKind } from './AgentProfile';
 export const READY_QUIET_MS = 1000;
 export const READY_MAX_SETTLE_MS = 5000;
 
+export function supportsReadiness(kind: ResolvedAgentKind): boolean {
+	return kind === 'claude' || kind === 'codex';
+}
+
 export interface Readiness {
 	deadline: number;
 	idleSince: number;
@@ -17,7 +21,7 @@ export function nextReadyTime(
 	event: AgentActivityEvent | 'output',
 	now: number,
 ): Readiness | undefined {
-	if (kind === 'none') return undefined;
+	if (!supportsReadiness(kind)) return undefined;
 	if (state && state.deadline <= now) return state;
 	switch (event) {
 		case 'osc-working':
@@ -40,5 +44,5 @@ export function nextReadyTime(
 }
 
 export function readyAt(kind: ResolvedAgentKind, state: Readiness | undefined, now: number): string | null {
-	return kind !== 'none' && state && state.deadline <= now ? new Date(state.deadline).toISOString() : null;
+	return supportsReadiness(kind) && state && state.deadline <= now ? new Date(state.deadline).toISOString() : null;
 }

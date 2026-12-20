@@ -81,7 +81,7 @@ function parseAgentFields(obj: Record<string, unknown>): Pick<CliProfile, 'agent
 	const kind = obj.agentKind;
 	const configDir = typeof obj.configDir === 'string' ? obj.configDir.trim() : '';
 	return {
-		...(kind === 'auto' || kind === 'claude' || kind === 'codex' || kind === 'none' ? { agentKind: kind } : {}),
+		...(kind === 'auto' || kind === 'claude' || kind === 'codex' || kind === 'none' || kind === 'grok' || kind === 'agy' ? { agentKind: kind } : {}),
 		...(configDir ? { configDir } : {})
 	};
 }

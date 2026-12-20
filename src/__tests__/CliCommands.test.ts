@@ -643,8 +643,8 @@ describe('startup and submission', () => {
 		expect(api.mocks.sendMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it('skips readiness and confirmation for other kinds', async () => {
-		const ctx = ctxOver(fakeApi([info({ agentKind: 'none', agentReadyAt: null })]));
+	it.each(['none', 'grok', 'agy'] as const)('skips readiness and confirmation for %s', async agentKind => {
+		const ctx = ctxOver(fakeApi([info({ agentKind, agentReadyAt: null })]));
 		const start = ctx.now();
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: true, submitted: null });
 		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toMatchObject({ ok: false, error: { code: 'ready_unknown' } });

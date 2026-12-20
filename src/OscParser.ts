@@ -10,6 +10,7 @@
  * - OSC 7: Report current working directory: \x1b]7;file://host/path\x07 (Phase 3 live cwd)
  */
 
+import type { ResolvedAgentKind } from './AgentProfile';
 import type { AgentActivityState } from './types';
 
 export interface TitleActivity {
@@ -31,7 +32,7 @@ export interface TitleActivity {
  * - anything else -> state null, title returned as-is (other CLIs set plain
  *   titles; those must not flip the state)
  */
-export function parseTitleActivity(title: string, kind: 'claude' | 'codex' | 'none' | 'generic' = 'generic'): TitleActivity {
+export function parseTitleActivity(title: string, kind: ResolvedAgentKind | 'generic' = 'generic'): TitleActivity {
 	// Claude Code 2.1.353 uses half-circle glyphs (◐◑◒◓) as its working spinner.
 	const working = title.match(/^[\u2800-\u28FF\u25D0-\u25D3]\s+(.*)$/);
 	if (working) {

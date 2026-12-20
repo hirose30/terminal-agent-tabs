@@ -1,7 +1,7 @@
 import * as path from 'path';
 import type { CliProfile, ResumeStrategy } from './types';
 
-export type ResolvedAgentKind = 'claude' | 'codex' | 'none';
+export type ResolvedAgentKind = 'claude' | 'codex' | 'none' | 'grok' | 'agy';
 
 function executableName(profile: CliProfile): string {
 	return path.win32.basename(profile.executablePath).toLowerCase().replace(/\.exe$/, '');
@@ -13,15 +13,23 @@ export function resolveAgentKind(profile: CliProfile): ResolvedAgentKind {
 	const exe = profile.executablePath.toLowerCase().replace(/\\/g, '/');
 	if (exe === 'claude' || exe.endsWith('/claude') || profile.id === 'claude') return 'claude';
 	if (exe === 'codex' || exe === 'codex.exe' || exe.endsWith('/codex') || exe.endsWith('/codex.exe') || profile.id === 'codex') return 'codex';
+	if (exe === 'grok' || exe.endsWith('/grok') || profile.id === 'grok') return 'grok';
+	if (exe === 'agy' || exe.endsWith('/agy') || profile.id === 'agy') return 'agy';
 	// Check wrappers such as claude-priv and codex-priv after the legacy name and ID rules.
 	const name = executableName(profile);
 	if (name.startsWith('claude-')) return 'claude';
 	if (name.startsWith('codex-')) return 'codex';
+	if (name.startsWith('grok-')) return 'grok';
+	if (name.startsWith('agy-')) return 'agy';
 	return 'none';
 }
 
+export function supportsConfigDir(kind: ResolvedAgentKind): kind is 'claude' | 'codex' {
+	return kind === 'claude' || kind === 'codex';
+}
+
 export function shouldShowResumeWarning(profile: CliProfile): boolean {
-	return profile.supportsResume && !profile.resumeStrategy && resolveAgentKind(profile) === 'none';
+	return profile.supportsResume && !profile.resumeStrategy && resolveResumeStrategy(profile) === 'none';
 }
 
 export function shouldShowAgentNotice(profile: CliProfile, notifiedIds: ReadonlySet<string>): boolean {
@@ -66,7 +74,7 @@ export function codexSessionsRoot(profile: CliProfile, homeDir: string): string 
 /** Override the launch account only for an explicit, absolute, non-default directory. */
 export function agentConfigEnv(profile: CliProfile, homeDir: string): Record<string, string> {
 	const kind = resolveAgentKind(profile);
-	if (kind === 'none' || !profile.configDir?.trim()) return {};
+	if (!supportsConfigDir(kind) || !profile.configDir?.trim()) return {};
 	const configDir = resolveConfigDir(profile, kind, homeDir);
 	if (!path.isAbsolute(configDir)) return {};
 	const defaultDir = path.join(homeDir, kind === 'claude' ? '.claude' : '.codex');

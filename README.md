@@ -1,13 +1,13 @@
 # Terminal Agent Tabs for Obsidian
 
-An Obsidian plugin that lets you run multiple agent CLI sessions (Claude Code, Codex, Gemini CLI, etc.) as tabs within Obsidian.
+An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within Obsidian. CLIs include Claude Code, Codex, Gemini CLI, Grok and agy (the last two are detected only).
 
 > **Platform support**: only macOS is actively tested and supported. The plugin relies on a POSIX PTY (`os.openpty` / `fcntl`) provided by the bundled `pty-helper.py`, so **Windows is not supported** and will not work. **Linux** may work in principle since the PTY APIs exist, but it has not been verified — use at your own risk and please report results.
 
 ## Features
 
 - **Multiple Sessions**: Run multiple CLI sessions in parallel as Obsidian tabs
-- **Configurable CLI Profiles**: Add profiles for any agent CLI (Claude Code, Codex, Gemini, Grok, etc.)
+- **Configurable CLI Profiles**: Add profiles for any agent CLI, including Grok and agy (detection only)
 - **Session Sidebar**: Overview of all sessions with status, notifications, and quick navigation
 - **Per-Tab Font Size**: Adjust font size independently for each tab (Ctrl/Cmd +/-)
 - **Send Selection**: Send selected text from your notes to the active session
@@ -81,7 +81,7 @@ The Python helper scripts that drive the PTY are bundled inside `main.js` and ex
 ### CLI Profiles
 Configure one or more CLI profiles with custom executable paths, default arguments, and resume support.
 
-- **Agent kind**: Auto detect (the default) shows the detected kind next to the dropdown. It recognizes `claude` and `codex` as well as wrappers starting with `claude-` or `codex-`, such as `claude-sg` and `codex-priv`. Choose Claude or Codex for other wrappers, or Neither for an unrelated command such as `claude-squad`. The kind controls conversation resume, Claude hooks, and Codex title activity and screen detection. An explicit `resumeStrategy` in saved settings still takes precedence for resume. Without one, profiles that resolve to Neither with Supports resume enabled show a reminder that resume args alone cannot target a specific conversation. If Auto detect finds Neither but the executable name contains `claude` or `codex`, TAT also shows a notice at launch once per profile per plugin load.
+- **Agent kind**: Auto detect (the default) shows the detected kind next to the dropdown. It recognizes executable names and profile IDs `claude`, `codex`, `grok` and `agy`, plus wrappers starting with those names followed by a hyphen, such as `claude-sg` and `codex-priv`. Choose the agent kind for other wrappers, or None for an unrelated command such as `claude-squad`. Grok and agy report their kind and otherwise behave like None. The kind controls conversation resume, Claude hooks, and Codex title activity and screen detection. An explicit `resumeStrategy` in saved settings still takes precedence for resume. Without one, profiles that resolve to None, Grok or agy with Supports resume enabled show a reminder that resume args alone cannot target a specific conversation. If Auto detect finds None but the executable name contains `claude` or `codex`, TAT also shows a notice at launch once per profile per plugin load.
 - **Configuration directory**: Shown for Claude and Codex. Leave blank for `~/.claude` or `~/.codex`, or enter the same configuration directory your wrapper uses (for example, `~/.claude-sg` or `~/.codex-private`). TAT cannot see directories set inside a wrapper. The field shows where TAT searches for conversations after expanding `~/` to your home directory, including `projects` for Claude or `sessions` for Codex. An absolute, non-default directory after expansion also sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at launch, so a plain `claude` or `codex` uses that directory. Empty fields, default paths (including a trailing slash), and relative paths do not override the inherited environment.
 
 Relative executable names (e.g. `claude`) are resolved through your login shell (`$SHELL -l -i`), so binaries installed via Homebrew, nvm, asdf, mise, npm-global, etc. are reachable even when Obsidian is launched from the macOS dock. If you prefer to skip shell resolution, enter an absolute path instead.
@@ -138,7 +138,7 @@ Agents and scripts usually find the [CLI commands](#cli-commands) easier than `o
 |-------|------|-------------|
 | `id` | `string` | Pass as `cliId` or CLI `profile=`. The plain shell uses `__default_shell__`. |
 | `name` | `string` | Display name, such as `Default Shell`. |
-| `agentKind` | `'claude' \| 'codex' \| 'none'` | Resolved kind after automatic detection or an explicit choice. |
+| `agentKind` | `'claude' \| 'codex' \| 'none' \| 'grok' \| 'agy'` | Resolved kind after automatic detection or an explicit choice. |
 | `isDefault` | `boolean` | Whether `new` uses this profile when you omit `profile=`. |
 | `supportsResume` | `boolean` | Whether the profile can resume a conversation. |
 
@@ -191,8 +191,8 @@ Example output (formatted):
 | `sessionId` | `string` | Unique id of the tab's session. It stays the same across in-place restarts of the tab, but a new id is assigned when Obsidian restarts. Also available inside the session as `$TAT_SESSION_ID`. |
 | `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
 | `status` | `"running" \| "exited" \| "error"` | Process liveness. `error` = the CLI failed to start. A session is removed from the list once its process exits, while its tab stays open until restarted or closed. So `exited` is normally not observed. |
-| `agentKind` | `"claude" \| "codex" \| "none"` | Agent kind resolved from the profile at launch. Custom profile IDs can also run Claude Code or Codex. |
-| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for kind `none`. An idle title followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. An in-turn blocked prompt or a Stop hook qualifies immediately. A recognized startup screen keeps this field null. |
+| `agentKind` | `"claude" \| "codex" \| "none" \| "grok" \| "agy"` | Agent kind resolved from the profile at launch. Custom profile IDs can also report a detected kind. |
+| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for `none`, `grok` and `agy`. An idle title followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. An in-turn blocked prompt or a Stop hook qualifies immediately. A recognized startup screen keeps this field null for every kind. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
 | `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
 | `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop hook), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
@@ -413,6 +413,7 @@ Starting with 1.4.0, the API object, its documented object shapes (`PublicSessio
 
 - Within a `version`, the documented members, fields, commands and flags will not be removed, renamed, or change type.
 - New fields, members, commands, flags and error codes may be added without changing `version`. Ignore fields you don't recognize, and treat an unknown error code like `failed`.
+- Enumerations such as `agentKind` may gain new values without changing `version`, which remains 1. Callers must treat an unfamiliar `agentKind` like `none`.
 - Any breaking change increments `version`. Check it before relying on the shape.
 
 Everything else on the plugin instance (`sessionManager`, view state passed to `setViewState`, internal fields) is implementation detail and may change in any release without notice.

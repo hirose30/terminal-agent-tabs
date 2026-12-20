@@ -1,3 +1,4 @@
+import { supportsReadiness } from './AgentReadiness';
 import type { ReplyMode } from './LastReply';
 import type { CliData, CliFlags, CliHandler } from 'obsidian';
 import {
@@ -176,7 +177,7 @@ async function waitForReady(ctx: CliContext, id: string, timeout: number) {
 		if (!session) return null;
 		const waitedMs = ctx.now() - start;
 		const ready = !session.startupScreen && session.agentReadyAt !== null && session.agentActivity !== 'working';
-		if (ready || (!session.startupScreen && session.agentKind === 'none') || waitedMs >= timeout) return { session, ready, waitedMs };
+		if (ready || (!session.startupScreen && !supportsReadiness(session.agentKind)) || waitedMs >= timeout) return { session, ready, waitedMs };
 		await ctx.sleep(Math.min(WAIT_POLL_MS, timeout - waitedMs));
 	}
 }
@@ -272,7 +273,7 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		if (keys) return sendKeys(ctx, id, keys);
 		return cliError('confirmation_pending', target.startupScreen);
 	}
-	if (!force && target && target.agentKind !== 'none' && target.agentReadyAt === null) {
+	if (!force && target && supportsReadiness(target.agentKind) && target.agentReadyAt === null) {
 		return cliError('not_ready', 'the agent is still starting; wait until=ready first');
 	}
 	if (keys) return sendKeys(ctx, id, keys);
@@ -287,7 +288,7 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		if (screen) return cliError('confirmation_pending', screen);
 		return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
 	}
-	const submitted = noenter || target?.agentKind === 'none' ? null : await confirmSubmission(ctx, id, sentMs);
+	const submitted = noenter || !target || !supportsReadiness(target.agentKind) ? null : await confirmSubmission(ctx, id, sentMs);
 	if (submitted === false) {
 		return cliError('not_submitted', 'the text may still be in the input box; read the screen and, if needed, press Enter with send key=enter instead of sending the text again');
 	}
@@ -319,7 +320,7 @@ export async function handleReply(ctx: CliContext, params: CliData): Promise<str
 	for (;;) {
 		if (!findSession(ctx.api, id)) return cliError('not_found', 'no open tab with that id');
 		const mode = ctx.replyMode(id);
-		if (mode === 'unsupported') return cliError('reply_unavailable', 'only Claude Code and Codex report replies; try read');
+		if (mode === 'unsupported') return cliError('reply_unavailable', 'this tab does not report replies. Try read');
 		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Claude Code Stop logging is disabled for this tab; try read');
 		const reply = await ctx.api.getLastReply(id);
 		const target = findSession(ctx.api, id);
@@ -351,7 +352,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 		const result = await waitForReady(ctx, id, timeout);
 		if (!result) return cliError('not_found', 'no open tab with that id (it may have exited)');
 		const { session, ready, waitedMs } = result;
-		if (!session.startupScreen && session.agentKind === 'none') return cliError('ready_unknown', 'this tab does not report agent readiness');
+		if (!session.startupScreen && !supportsReadiness(session.agentKind)) return cliError('ready_unknown', 'this tab does not report agent readiness');
 		return cliOk({ sessionId: id, settled: ready, reason: session.startupScreen, agentActivity: session.agentActivity, waitedMs });
 	}
 	const startedAt = ctx.now();

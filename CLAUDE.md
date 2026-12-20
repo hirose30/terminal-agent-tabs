@@ -69,7 +69,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 
 | File | What's tested |
 |------|--------------|
-| `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind, resume overrides, config directories and transcript paths |
+| `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind including Grok and agy executables, paths, IDs and wrappers, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
 | `CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
 | `OscParser.ts` | OSC sequence parsing, split-chunk buffering, reset, per-agent title activity |
@@ -82,7 +82,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
-| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt`, copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `grok` and `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 | `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
 | `CodexCompletion.ts` | Appended replies, resume history, split writes, Esc, fallback and duplicate suppression |

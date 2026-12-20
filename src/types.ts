@@ -37,7 +37,7 @@ export type SessionListDensity = 'compact' | 'normal';
  */
 export type ResumeStrategy = 'assign-id' | 'continue-latest' | 'none';
 
-export type AgentKind = 'auto' | 'claude' | 'codex' | 'none';
+export type AgentKind = 'auto' | ResolvedAgentKind;
 
 export interface CliProfile {
 	id: string;
