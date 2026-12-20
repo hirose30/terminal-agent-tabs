@@ -2,7 +2,7 @@
 
 All notable changes to Terminal Agent Tabs are documented here.
 
-## 1.5.0 - 2026-12-20
+## 1.5.0 - 2026-12-21
 
 ### Added
 
