@@ -293,6 +293,41 @@ describe('ID-less Codex resume', () => {
 		expect(capture.findForLaunch(a, new Set(['b']), [], await capture.resumeCandidates(a))?.id).toBe('a');
 	});
 
+	it.each(['Enter', 'working'])('retains A’s pre-write %s when B polls first after later input', async evidence => {
+		const home = makeHome();
+		writeRollout(home, 'a', home, old);
+		const sessions = ['a', 'b'].map(sessionId => ({ sessionId, status: 'running',
+			capabilities: { capture: 'rollout' } } as Session));
+		const [a, b] = sessions;
+		const runtime = new CodexRuntime({ sessions: new Map(sessions.map(s => [s.sessionId, s])),
+			debug: vi.fn(), save: vi.fn(), changed: vi.fn(), complete: vi.fn() });
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			// Drive polls explicitly via read() so B always scans first.
+			for (const session of sessions) {
+				runtime.prepare(path.join(home, '.codex', 'sessions'), home, 'picker')(session);
+				runtime['pendingCaptures'].get(session)!.pollUntil = start + 15000;
+			}
+			now.mockReturnValue(start + 100);
+			runtime.input(a, '\r');
+			now.mockReturnValue(start + 200);
+			runtime.input(b, '\r');
+			const signal = () => evidence === 'Enter' ? runtime.input(a, '\r') : runtime.working(a);
+			now.mockReturnValue(start + 400);
+			signal();
+			append(home, 'a', start + 410);
+			now.mockReturnValue(start + 500);
+			signal();
+			await runtime.read(b);
+			expect(b.agentSessionId).toBeUndefined();
+			await runtime.read(a);
+			expect(a.agentSessionId).toBe('a');
+			expect(runtime.pendingPicker(a)).toBe(false);
+		} finally {
+			now.mockRestore();
+		}
+	});
+
 	it('captures the first append even when one record exceeds 64 KiB', async () => {
 		const home = makeHome();
 		writeRollout(home, 'old', home, old);

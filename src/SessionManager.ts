@@ -21,7 +21,7 @@ import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import type { OutputEvent } from './OutputMonitor';
 import { applyActivity, retireVisiblePrompt, screenActivity, type ActivityOptions } from './ActivitySignals';
-import { countBlockedSessions, isPromptAnswer } from './AgentActivity';
+import { answersQuestion, countBlockedSessions, isPromptAnswer } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
 	Session,
@@ -783,7 +783,7 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
-				if (session.questionKeys && session.questionKeys !== 'answered' && session.questionKeys.includes(data)) {
+				if (session.questionKeys && session.questionKeys !== 'answered' && answersQuestion(data, session.questionKeys)) {
 					session.questionKeys = 'answered';
 				}
 				if (isPromptAnswer(data)) {
@@ -813,6 +813,8 @@ export class SessionManager {
 	acceptOutput(id: string, event: OutputEvent, pollHooks?: () => void): boolean {
 		const session = this.sessions.get(id);
 		if (!session || session.startupScreen) return false;
+		// Claude's generic text rules also match the question already announced by PreToolUse.
+		if (session.blockedByQuestionHook && event.kind === 'action_needed' && !event.agentActivity) return false;
 		if (event.kind === 'activity_update' && session.questionKeys) {
 			if (session.questionKeys !== 'answered') return false;
 			session.questionKeys = undefined;
@@ -832,6 +834,7 @@ export class SessionManager {
 		dispatchHook(event, session, os.homedir(), notify, (activity, reply) => {
 			const wasBlocked = session?.agentActivity === 'blocked';
 			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
+				question: event.toolName === 'AskUserQuestion',
 				permission: event.rawNotificationType === 'permission_prompt' });
 			// A question's PreToolUse signal has no accompanying notification.
 			if (activity === 'hook-blocked' && event.notificationType === 'agent_event'
@@ -861,7 +864,8 @@ export class SessionManager {
 		const session = this.sessions.get(id);
 		if (!session || session.status !== 'running') return;
 		session.settlement?.render(text);
-		const screen = startupScreen(text) ?? session.runtime?.startup?.(session);
+		const screen = startupScreen(text, session.agentKind, session.runtime?.pendingPicker?.(session))
+			?? session.runtime?.startup?.(session);
 		const prompt = agents[session.agentKind].visiblePrompt;
 		if (prompt && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
 			if (!screen && prompt.test(text)) {
@@ -898,7 +902,11 @@ export class SessionManager {
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
+		const wasQuestion = session.blockedByQuestionHook;
 		applyActivity(session, event, options, this.getReplyMode(sessionId), () => this.notifyChange());
+		if (wasQuestion && !session.blockedByQuestionHook && !options.permission) {
+			this.plugin.outputMonitor.retireQuestion(sessionId);
+		}
 	}
 
 	updateSessionHeader(sessionId: string, headerText: string): void {

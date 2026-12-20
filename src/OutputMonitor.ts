@@ -151,6 +151,14 @@ export class OutputMonitor {
 		return this.sessionBuffers.get(sessionId)?.lastLine || '';
 	}
 
+	/** A hook question's text can outlive the dialog in the delayed action rules. */
+	retireQuestion(sessionId: string): void {
+		const buf = this.sessionBuffers.get(sessionId);
+		if (!buf) return;
+		buf.lastLines = [];
+		buf.lastNotifiedPattern = '';
+	}
+
 	/** A second approval can replace the first between two samples. */
 	answerPrompt(sessionId: string, data: string): void {
 		const buf = this.sessionBuffers.get(sessionId);

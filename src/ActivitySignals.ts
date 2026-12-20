@@ -45,10 +45,11 @@ export interface ActivityOptions {
 	loggedAtMs?: number;
 	hook?: boolean;
 	permission?: boolean;
+	question?: boolean;
 }
 
 export function applyActivity(session: Session, event: AgentActivityEvent,
-	{ source, reply, loggedAtMs, hook, permission }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
+	{ source, reply, loggedAtMs, hook, permission, question }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
 	// The trailing composer sample may run after a new prompt has been sent.
 	const composer = event === 'screen-idle' && session.capabilities?.hooks;
 	const sampled = !hook && (composer || event === 'screen-ready' || event === 'hook-stop');
@@ -106,6 +107,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;
 	if (event === 'hook-stop') session.questionKeys = undefined;
 	session.blockedByHookAt = event === 'hook-blocked' ? at : undefined;
+	session.blockedByQuestionHook = event === 'hook-blocked' && question;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {
 		session.runtime?.title(session, event === 'osc-working');
 	}

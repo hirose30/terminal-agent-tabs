@@ -103,6 +103,18 @@ export function isBlockedClearingInput(data: string): boolean {
 	return (data !== '\x1b\r' && data.includes('\r')) || data === '\x1b';
 }
 
+// Keep CSI and SS3 keys intact so their Esc prefix and numeric parameters
+// cannot submit a question. Other Alt combinations also form one key.
+export function answersQuestion(data: string, keys: readonly string[]): boolean {
+	// eslint-disable-next-line no-control-regex -- terminal key sequences
+	const key = /\x1b(?:\[[0-?]*[ -/]*[@-~]|O[ -~]|[^\x1b])|[\s\S]/gu;
+	let match;
+	while ((match = key.exec(data))) {
+		if (keys.includes(match[0])) return true;
+	}
+	return false;
+}
+
 // xterm onData also carries navigation keys, mouse/focus reports and
 // terminal replies. Only an answer can supersede a pending permission.
 export function isPromptAnswer(data: string): boolean {

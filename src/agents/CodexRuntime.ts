@@ -8,6 +8,15 @@ import type { RuntimeHost, AgentRuntime } from './definition';
 const CODEX_CAPTURE_WINDOW_MS = 15_000;
 const DROPPED_SESSION_METADATA_TTL_MS = 5 * 60 * 1000;
 
+const pickerScreen = 'Confirmation: Codex session picker';
+
+// Later activity can arrive before the poll observes an earlier write.
+function recordResumeEvidence(launch: CodexLaunch, at: number): void {
+	const times = launch.resumeEvidence ??= [];
+	times.push(at);
+	if (times.length > 32) times.shift();
+}
+
 export class CodexRuntime implements AgentRuntime {
 	constructor(private host: RuntimeHost) {}
 
@@ -40,7 +49,11 @@ export class CodexRuntime implements AgentRuntime {
 	// is clipped. The rendered rule still owns a picker that stays open.
 	startup(session: Session): string | undefined {
 		const launch = this.pendingCaptures.get(session)?.launch;
-		if (launch?.resume === 'picker' && launch.selectionMs === undefined) return 'Confirmation: Codex session picker';
+		if (launch?.resume === 'picker' && launch.selectionMs === undefined) return pickerScreen;
+	}
+
+	pendingPicker(session: Session): boolean {
+		return this.pendingCaptures.get(session)?.launch.resume === 'picker';
 	}
 
 	input(session: Session, data: string): void {
@@ -48,11 +61,12 @@ export class CodexRuntime implements AgentRuntime {
 		if (!pending) return;
 		const { launch } = pending;
 		// Dismissing another startup screen is not a picker selection.
-		if (launch.resume === 'picker' && session.startupScreen && session.startupScreen !== this.startup(session)) return;
+		if (launch.resume === 'picker' && session.startupScreen && session.startupScreen !== pickerScreen) return;
 		if (!data.includes('\r') && !(launch.resume === 'picker' && data === '\x1b')) return;
 		const now = Date.now();
 		if (launch.resume === 'picker' && launch.selectionMs === undefined) launch.selectionMs = now;
-		else if (launch.resume || launch.enterMs === undefined) launch.enterMs = now;
+		else if (launch.resume) recordResumeEvidence(launch, now);
+		else if (launch.enterMs === undefined) launch.enterMs = now;
 		// A selection or quick first turn may happen long after launch and
 		// without any spinner to restart the initial capture window.
 		if (launch.resume) void this.captureCodexSessionId(session);
@@ -66,7 +80,9 @@ export class CodexRuntime implements AgentRuntime {
 	working(session: Session): void {
 		const pending = this.pendingCaptures.get(session);
 		if (pending && session.capabilities?.capture === 'rollout' && !session.agentSessionId) {
-			pending.launch.workingMs = session.agentActivityChangedAt?.getTime() ?? Date.now();
+			const at = session.agentActivityChangedAt?.getTime() ?? Date.now();
+			if (pending.launch.resume) recordResumeEvidence(pending.launch, at);
+			else pending.launch.workingMs = at;
 			void this.captureCodexSessionId(session);
 		}
 	}

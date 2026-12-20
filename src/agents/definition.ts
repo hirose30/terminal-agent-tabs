@@ -40,6 +40,7 @@ export interface RuntimeHost {
 
 export interface AgentRuntime {
 	prepare(root: string, cwd: string, resume?: 'picker' | 'latest'): (session: Session, onCaptured?: (id: string) => void) => void;
+	pendingPicker?(session: Session): boolean;
 	startup?(session: Session): string | undefined;
 	drop(id: string): void;
 	retained(id: string): string | undefined;
@@ -72,7 +73,7 @@ export interface Definition {
 	readiness?: { quietMs: number; maxMs: number };
 	titles: Rule[];
 	screens: Rule[];
-	startup?: Rule[];
+	startup?: (Rule & { requiresPicker?: boolean })[];
 	screenDelayMs?: number;
 	promptRegion?: (screen: string) => string;
 	visiblePrompt?: RegExp;

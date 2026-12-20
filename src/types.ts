@@ -95,6 +95,7 @@ export interface Session {
 	lastInputAt?: number;
 	lastSubmissionAt?: number;
 	blockedByHookAt?: number;
+	blockedByQuestionHook?: boolean;
 	/** A rendered question owns blocked until an answer and a changed screen. */
 	questionKeys?: readonly string[] | 'answered';
 	actionNeededCount?: number;
