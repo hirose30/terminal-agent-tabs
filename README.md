@@ -17,9 +17,11 @@ An Obsidian plugin that lets you run multiple agent CLI sessions (Claude Code, C
 - **Split Views**: Split session tabs horizontally or vertically
 - **Hook Notifications**: Watch a JSONL event file and show notices for hook events (permissions, errors, task completion)
 - **Notification Sound**: Optional audible alerts for hook events
-- **Dock Badge**: macOS dock badge shows notification count
+- **Dock Badge**: macOS dock badge counts tabs blocked on input
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
+
+Codex tabs show a task completion notification for each new final reply in the conversation file. If the file is unavailable, TAT uses a working-to-idle title change. Interrupting a turn with Esc suppresses its notification.
 
 ### Keyboard
 
@@ -190,7 +192,7 @@ Example output (formatted):
 | `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
 | `status` | `"running" \| "exited" \| "error"` | Process liveness. `error` = the CLI failed to start. A session is removed from the list once its process exits, while its tab stays open until restarted or closed. So `exited` is normally not observed. |
 | `agentKind` | `"claude" \| "codex" \| "none"` | Agent kind resolved from the profile at launch. Custom profile IDs can also run Claude Code or Codex. |
-| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for kind `none`. An idle title followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. A blocked prompt or a Stop hook qualifies immediately. |
+| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for kind `none`. An idle title followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. An in-turn blocked prompt or a Stop hook qualifies immediately. A recognized startup screen keeps this field null. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
 | `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
 | `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop hook), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
@@ -199,6 +201,7 @@ Example output (formatted):
 | `createdAt` | `string` | ISO 8601 time the session was spawned. |
 | `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. Because exited sessions leave the list, this is normally `null`. |
 | `openedBy` | `string \| null` | The `openedBy` name given to `createSession()` (the CLI commands pass `caller`). `null` for tabs the user opened and for API tabs opened without a name. Not kept across Obsidian restarts. |
+| `startupScreen` | optional `string` | Present while a recognized startup screen blocks input. Begins with `Announcement:` or `Confirmation:` and names the screen. |
 
 ### Opening a session
 
@@ -232,7 +235,7 @@ A CLI that can't be run, for example because its executable doesn't exist, does 
 obsidian-cli eval code='app.plugins.plugins["terminal-agent-tabs"].api.sendInput("<sessionId>", "npm test\r")'
 ```
 
-It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, sending Enter or a lone Esc clears a `blocked` state.
+It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, Enter or a lone Esc clears an ordinary `blocked` state. Startup screens stay blocked until they disappear. Raw `sendInput` can answer them.
 
 To submit a prompt to a full-screen agent UI such as Claude Code, send the text and the `\r` in two separate calls. These UIs may treat a multi-character write as a paste. A `\r` inside a paste is not taken as Enter, so the text stays in the input box unsent. In testing with Claude Code, a short prompt with a trailing `\r` was submitted, but a longer one was not:
 
@@ -241,7 +244,7 @@ api.sendInput(id, "Summarize the open TODOs");
 api.sendInput(id, "\r");
 ```
 
-`sendMessage(sessionId, text)` does this for you. It types `text`, waits 300 ms, presses Enter, and resolves `true`. It resolves `false` and writes nothing if the session doesn't exist or is no longer running. An empty `text` throws.
+`sendMessage(sessionId, text)` does this for you. It types `text`, waits 300 ms, presses Enter, and resolves `true`. It resolves `false` and writes nothing if the session doesn't exist or is no longer running. An empty `text` throws. A recognized startup screen makes `sendMessage` return false. If it appears during the delay, TAT withholds Enter after typing the text.
 
 For Claude Code and Codex, poll `listSessions()` until `agentReadyAt` is set and `agentActivity` is no longer `working` before the first prompt. The direct API reports whether it wrote the input. The [CLI commands](#cli-commands) add startup waiting (`new ready` or `wait until=ready`), a `not_ready` guard and submission checks (`submitted` or `not_submitted`).
 
@@ -318,13 +321,15 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID
 
 `caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` and `reply` can read any tab without `caller`.
 
-Use `new ... ready` before the first send. It returns a refreshed session and `ready: true` once `agentReadyAt` is set and the agent is no longer `working`. It returns `ready: false` on timeout (default 30000 ms, maximum 85000) or immediately for unsupported kinds. To keep waiting or check an existing tab, use `wait id=<id> until=ready`. Check `settled` for the result. This mode accepts `unknown` during startup, ignores the `since` threshold and reports `ready_unknown` for unsupported kinds. The first ready timestamp persists through later turns, but both readiness waits hold while the agent is working. A startup notice can still cover the prompt.
+Use `new ... ready` before the first send. It returns a refreshed session and `ready: true` once `agentReadyAt` is set and the agent is no longer `working`. It returns `ready: false` on timeout (default 30000 ms, maximum 85000) or immediately for unsupported kinds. To keep waiting or check an existing tab, use `wait id=<id> until=ready`. Check `settled` for the result. This mode accepts `unknown` during startup, ignores the `since` threshold and reports `ready_unknown` for unsupported kinds. The first ready timestamp persists through later turns, but both readiness waits hold while the agent is working. While a recognized startup screen is visible, the tab stays `blocked` and both waits keep waiting. On timeout, `new ready` returns `ready: false` and `wait until=ready` returns `settled: false`, each with a `reason` matching `session.startupScreen`.
+
+On every profile, `send text=` returns `confirmation_pending` while a recognized startup screen is visible, even with `force` or `noenter`. The error message names the screen. Check with `read`. For an announcement such as Codex Recap, dismiss with `send key=esc`, then `wait until=ready`. Never answer confirmations (trust, consent or sign-in). Tell the person. Key input remains available.
 
 For Claude Code and Codex, `send` returns `not_ready` during startup unless you pass `force`. When TAT presses Enter after `text=`, it waits up to five seconds for an activity change or a turn end later than `sentAt`. A confirmed send returns `submitted: true`. For all key sends (including `key=enter`), `noenter` or other agent kinds, it skips confirmation and returns `submitted: null`. If you get `not_submitted`, use `read` to check the screen. If the text is still in the input box, press Enter with `send key=enter`. Resending the text could duplicate the prompt.
 
 `wait` (default `until=settled`) returns as soon as the tab's agent is not `working`. With `since`, Claude Code tabs with Stop logging enabled wait for a Stop hook or a new `blocked` prompt after that time. If the agent goes idle after `since` and no Stop arrives within five seconds, the wait also settles and `reply since=` can return `no_new_reply`. Other tabs require an agent-driven state change or a finished turn after that time. Enter or Esc can clear a blocked prompt locally and update `agentActivityChangedAt` without satisfying the wait. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
 
-If `wait` reports `blocked`, inspect the prompt with `read` and answer it before continuing. Once idle, call `reply` with the same `since`. Only replies that ended strictly after that time qualify. An older or equal reply gives `no_new_reply`. An idle title can arrive before the Claude Code Stop hook or Codex transcript update. With `since`, TAT retries an idle Claude Code or Codex tab for up to two seconds and returns `no_new_reply` if still waiting, even on the first turn. Retry briefly if that happens. Otherwise, `no_reply` means no finished reply is known yet. For `reply_unavailable` (unsupported agent or disabled Stop logging), use `read` to inspect the screen.
+If `wait` reports `blocked`, inspect the prompt with `read` and follow the startup rules above. Once idle, call `reply` with the same `since`. Only replies that ended strictly after that time qualify. An older or equal reply gives `no_new_reply`. An idle title can arrive before the Claude Code Stop hook or Codex transcript update. With `since`, TAT retries an idle Claude Code or Codex tab for up to two seconds and returns `no_new_reply` if still waiting, even on the first turn. Retry briefly if that happens. Otherwise, `no_reply` means no finished reply is known yet. For `reply_unavailable` (unsupported agent or disabled Stop logging), use `read` to inspect the screen.
 
 The example below shows a full round trip from inside a tab. Check `ok` at each step, `ready` before sending and `settled` before reading the result.
 
@@ -343,7 +348,7 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:reply id="$child" since="$se
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_ID" id="$child"
 ```
 
-Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, `reply_unavailable`, `no_reply`, `no_new_reply`, and `failed` for anything else.
+Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, `reply_unavailable`, `no_reply`, `no_new_reply`, `confirmation_pending`, and `failed` for anything else.
 
 ### Sandboxes
 
@@ -394,7 +399,7 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_I
 - Every command prints one line of JSON. Check `"ok"`; the exit code is always 0.
 - Use `obsidian-cli`, never `obsidian` (it can hang when piped).
 - Run `obsidian-cli` calls one at a time, never several in parallel: overlapping calls occasionally print their JSON and never exit (stop such a process with `kill -9`). Treat the JSON line as the answer; `wait` can take up to 85 seconds.
-- If the other agent shows a question or picker, look with `read id=<sessionId>` and answer with `send ... key=down,enter`, `key=1`, or `key=esc`.
+- Check `ready` before sending. On `blocked` or `confirmation_pending`, use `read`. Dismiss announcements with `send key=esc`, then `wait until=ready`. Never answer confirmations (trust, consent, sign-in). Tell the person.
 - Only send to and close tabs you opened.
 ````
 

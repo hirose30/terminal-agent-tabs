@@ -340,6 +340,12 @@ export class ClaudeSessionView extends ItemView {
 			this.updateHeaderText(title);
 		});
 
+		const checkStartup = () => {
+			if (!this.isExited) this.plugin.sessionManager.checkStartupScreen(this.sessionId, this.getVisibleTerminalText());
+		};
+		this.terminal.onWriteParsed(checkStartup);
+		this.terminal.onResize(checkStartup);
+
 		this.terminal.onData((data: string) => {
 			// Enter or a lone Esc while blocked means the user answered or
 			// cancelled the prompt (Esc-cancel emits no Stop hook and no

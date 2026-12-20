@@ -74,6 +74,8 @@ export interface PublicSessionInfo {
 	 * opened, and for API tabs opened without a name. Not kept across restarts.
 	 */
 	openedBy: string | null;
+	// Present only while a recognized announcement or confirmation covers the input.
+	startupScreen?: string;
 }
 
 /** Longest `openedBy` name accepted. */
@@ -145,7 +147,7 @@ export interface TerminalAgentTabsApi {
 	 * Type `text` into the session and then press Enter as a separate keystroke,
 	 * so agent TUIs that treat a fast multi-character write as a paste still
 	 * submit it. Resolves false (and writes nothing) when the session is unknown
-	 * or no longer accepts input.
+	 * or no longer accepts input. A startup screen stops the next write, even mid-paste.
 	 */
 	sendMessage(sessionId: string, text: string): Promise<boolean>;
 	/**
@@ -330,7 +332,8 @@ export function toPublicSessionInfo(session: Session, openedBy: string | null = 
 		cliId: session.cliId,
 		status: session.status,
 		agentKind: session.agentKind,
-		agentReadyAt: readyAt(session.agentKind, session.readiness, Date.now()),
+		...(session.startupScreen && { startupScreen: session.startupScreen }),
+		agentReadyAt: session.startupScreen ? null : readyAt(session.agentKind, session.readiness, Date.now()),
 		agentActivity: session.agentActivity,
 		agentActivityChangedAt: session.agentActivityChangedAt ? session.agentActivityChangedAt.toISOString() : null,
 		lastTurnEndedAt: session.lastTurnEndedAt ? session.lastTurnEndedAt.toISOString() : null,
@@ -396,9 +399,9 @@ export function createPublicApi(deps: PublicApiDeps): TerminalAgentTabsApi {
 			requireString('sendMessage', 'sessionId', sessionId);
 			requireString('sendMessage', 'text', text);
 			if (!text) throw new Error('sendMessage: text must not be empty');
-			if (!writeInput(sessionId, text)) return false;
+			if (deps.getSession(sessionId)?.startupScreen || !writeInput(sessionId, text)) return false;
 			await deps.delay(SUBMIT_DELAY_MS);
-			return writeInput(sessionId, '\r');
+			return !deps.getSession(sessionId)?.startupScreen && writeInput(sessionId, '\r');
 		},
 		getLastReply: async (sessionId: string): Promise<PublicReply | null> => {
 			requireString('getLastReply', 'sessionId', sessionId);

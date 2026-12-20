@@ -201,7 +201,30 @@ class Check:
         reason = "" if ready else code(self.call("wait", id=self.sid, until="ready", timeout=0))
         evidence = f"ready={ready} {reason} {sample(screen, CONFIRM)}"
         usable = safe(screen) and s["agentActivity"] not in ("blocked", "working")
-        notice = announcement(kind, screen) if ready else None
+        notice = announcement(kind, screen)
+        if notice and not ready:
+            # A correctly blocked announcement needs deliberate dismissal.
+            # Keep fresh-folder R2 observation-only and preserve the false-ready failure below.
+            blocked = (
+                r["session"]["agentActivity"] == "blocked"
+                and r["session"]["agentReadyAt"] is None
+                and s["agentActivity"] == "blocked"
+                and r.get("reason") == "Announcement: " + notice
+            )
+            current = self.read()
+            if blocked and announcement(kind, current["text"]) == notice:
+                require(self.call("send", caller=CALLER, id=self.sid, key="esc"))
+                wait = require(self.call("wait", id=self.sid, until="ready", timeout=15000))
+                current = self.read()
+                usable = (
+                    wait.get("settled") is True and safe(current["text"])
+                    and current["agentActivity"] not in ("blocked", "working")
+                )
+                evidence = f"blocked on {notice}, after Esc ready={wait.get('settled')}"
+                if check_c1:
+                    self.judge("C1", usable, evidence)
+                return usable, evidence, current["text"]
+            notice = None
         if notice:
             evidence = f"ready=true but input covered by {notice} (Watch now / esc dismiss)"
             if check_c1:

@@ -84,6 +84,8 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
 | `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt`, copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
+| `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
+| `CodexCompletion.ts` | Appended replies, resume history, split writes, Esc, fallback and duplicate suppression |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
 

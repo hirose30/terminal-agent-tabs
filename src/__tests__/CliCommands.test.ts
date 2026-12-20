@@ -598,6 +598,38 @@ describe('startup and submission', () => {
 		expect(parse(await handleSend(ctx, { ...send, force: 'true', noenter: 'true' }))).toMatchObject({ ok: true, submitted: null });
 	});
 
+	it.each(['none', 'codex', 'claude'] as const)('holds %s startup and refuses even forced text', async agentKind => {
+		const reason = 'Confirmation: folder trust';
+		const target = info({ agentKind, startupScreen: reason, agentActivity: 'blocked', agentReadyAt: null });
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		const start = ctx.now();
+		expect(parse(await handleNew(ctx, { caller: 'parent', ready: 'true', timeout: '500' })))
+			.toMatchObject({ ready: false, reason });
+		expect(ctx.now() - start).toBe(500);
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready', timeout: '50' })))
+			.toMatchObject({ settled: false, reason, waitedMs: 50 });
+		for (const params of [send, { ...send, force: 'true', noenter: 'true' }]) {
+			expect(parse(await handleSend(ctx, params))).toMatchObject({ error: { code: 'confirmation_pending', message: reason } });
+		}
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+		expect(api.mocks.sendInput).not.toHaveBeenCalled();
+	});
+
+	it('allows Esc for a blocked announcement and observes readiness after dismissal', async () => {
+		const target = info({ startupScreen: 'Announcement: Your 2026 Codex Recap', agentActivity: 'blocked', agentReadyAt: null });
+		const ctx = ctxOver(fakeApi([target]));
+		expect(parse(await handleSend(ctx, { caller: 'parent', id: 'child', key: 'esc' }))).toMatchObject({ ok: true });
+		const advance = ctx.sleep;
+		ctx.sleep = async ms => {
+			await advance(ms);
+			delete target.startupScreen;
+			target.agentActivity = 'idle';
+			target.agentReadyAt = new Date(ctx.now()).toISOString();
+		};
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toMatchObject({ settled: true });
+	});
+
 	it('does not confirm equal timestamps or retry the text', async () => {
 		const target = info({ agentKind: 'codex' });
 		const api = fakeApi([target]);

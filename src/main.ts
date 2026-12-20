@@ -144,6 +144,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
+			if (this.sessionManager.getSession(sessionId)?.startupScreen) return;
 			if (event.kind === 'activity_update') {
 				this.sessionManager.updateSessionActivity(sessionId, 'screen-unblocked');
 			} else if (event.kind === 'action_needed') {
@@ -485,6 +486,14 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				this.sessionManager.findSessionIdByAgentSessionId(agentSessionId),
 			fallback: () => this.sessionManager.resolveNotificationSessionId()
 		});
+	}
+
+	notifyTerminal(id: string, type: 'action_needed' | 'task_complete', message: string): void {
+		const complete = type === 'task_complete';
+		const title = complete ? 'Task complete' : 'Action needed';
+		this.notificationStore.addNotification(id, type, title, message, 'terminal');
+		if (this.settings.enableHookNotifications) new Notice('[' + title + '] ' + message, complete ? 5000 : 10000);
+		this.playHookNotificationSound(complete ? 'complete' : 'action');
 	}
 
 	private playHookNotificationSound(kind: 'action' | 'complete' | 'event'): void {

@@ -191,6 +191,7 @@ const DETECTION_RULES: DetectionRule[] = [
 		}),
 	})),
 	...TASK_COMPLETE_PATTERNS.map((pattern, index): DetectionRule => ({
+		profiles: ['generic'],
 		id: `legacy-complete-${index}`,
 		priority: 300 - index,
 		matches: (input) => pattern.test(input.recentText),

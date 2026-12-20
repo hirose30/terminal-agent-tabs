@@ -175,8 +175,8 @@ async function waitForReady(ctx: CliContext, id: string, timeout: number) {
 		const session = findSession(ctx.api, id);
 		if (!session) return null;
 		const waitedMs = ctx.now() - start;
-		const ready = session.agentReadyAt !== null && session.agentActivity !== 'working';
-		if (ready || session.agentKind === 'none' || waitedMs >= timeout) return { session, ready, waitedMs };
+		const ready = !session.startupScreen && session.agentReadyAt !== null && session.agentActivity !== 'working';
+		if (ready || (!session.startupScreen && session.agentKind === 'none') || waitedMs >= timeout) return { session, ready, waitedMs };
 		await ctx.sleep(Math.min(WAIT_POLL_MS, timeout - waitedMs));
 	}
 }
@@ -215,7 +215,7 @@ export async function handleNew(ctx: CliContext, params: CliData): Promise<strin
 	if (!ready) return cliOk({ session });
 	const result = await waitForReady(ctx, session.sessionId, timeout ?? NEW_READY_TIMEOUT_MS);
 	if (!result) return cliError('not_found', 'the new tab exited before it was ready');
-	return cliOk({ session: result.session, ready: result.ready });
+	return cliOk({ session: result.session, ready: result.ready, reason: result.session.startupScreen });
 }
 
 const KEY_INPUT = new Map<string, string>([
@@ -268,6 +268,10 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 	const force = boolFlag(params, 'force');
 	const refusal = checkControl(caller, target, { force, refuseWhileWorking: true });
 	if (refusal) return cliError(refusal.code, refusal.message);
+	if (target?.startupScreen) {
+		if (keys) return sendKeys(ctx, id, keys);
+		return cliError('confirmation_pending', target.startupScreen);
+	}
 	if (!force && target && target.agentKind !== 'none' && target.agentReadyAt === null) {
 		return cliError('not_ready', 'the agent is still starting; wait until=ready first');
 	}
@@ -278,7 +282,11 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		: await ctx.api.sendMessage(id, text);
 	const sentMs = ctx.now();
 	const sentAt = new Date(sentMs).toISOString();
-	if (!sent) return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
+	if (!sent) {
+		const screen = findSession(ctx.api, id)?.startupScreen;
+		if (screen) return cliError('confirmation_pending', screen);
+		return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
+	}
 	const submitted = noenter || target?.agentKind === 'none' ? null : await confirmSubmission(ctx, id, sentMs);
 	if (submitted === false) {
 		return cliError('not_submitted', 'the text may still be in the input box; read the screen and, if needed, press Enter with send key=enter instead of sending the text again');
@@ -343,8 +351,8 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 		const result = await waitForReady(ctx, id, timeout);
 		if (!result) return cliError('not_found', 'no open tab with that id (it may have exited)');
 		const { session, ready, waitedMs } = result;
-		if (session.agentKind === 'none') return cliError('ready_unknown', 'this tab does not report agent readiness');
-		return cliOk({ sessionId: id, settled: ready, agentActivity: session.agentActivity, waitedMs });
+		if (!session.startupScreen && session.agentKind === 'none') return cliError('ready_unknown', 'this tab does not report agent readiness');
+		return cliOk({ sessionId: id, settled: ready, reason: session.startupScreen, agentActivity: session.agentActivity, waitedMs });
 	}
 	const startedAt = ctx.now();
 	for (;;) {
