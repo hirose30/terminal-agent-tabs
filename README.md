@@ -154,7 +154,7 @@ If `obsidian-cli` is not on your `PATH`, use the absolute path `/Applications/Ob
 
 Use `obsidian-cli`, not `obsidian`. On macOS, Obsidian's app folder holds two programs: the app itself (`Obsidian`) and the command line client (`obsidian-cli`). File names on macOS ignore case, so `obsidian` runs the app program, which hands the command to the running Obsidian through a second app process. When its output goes to a pipe or a command substitution (`| jq`, `$(…)`), that process often stays running after it has printed, so the caller waits forever and the process is left behind. On Obsidian 1.15.1, `obsidian vault=<name> commands | cat` did not finish in 10 of 10 runs; `obsidian-cli vault=<name> commands | cat` finished every time. Inside a sandbox the app program also exits without any message, while `obsidian-cli` says that it cannot reach Obsidian (see [Sandboxes](#sandboxes)).
 
-`obsidian-cli` itself can also print its answer and then not exit when several calls run at the same time. On Obsidian 1.15.1 this happened in about 1 of 200 overlapping calls, with Obsidian's own commands (`version`) as well as TAT's, and never in about 100 calls made one after another. The stuck process ignores a normal `kill`; only `kill -9` ends it. Run calls one at a time, and treat the JSON line as the end of the command.
+Run `obsidian-cli` calls one at a time, because calls that overlap occasionally print their answer and then do not exit.
 
 Only call it while Obsidian is already running and fully started. If Obsidian is not running or is still starting up, the CLI can start a second Obsidian instance. That instance opens the same vault, and its tabs launch duplicate sessions.
 
