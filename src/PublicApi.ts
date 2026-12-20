@@ -55,7 +55,7 @@ export interface PublicSessionInfo {
 	/** ISO 8601 time of the last agentActivity change, or null if it never changed. */
 	agentActivityChangedAt: string | null;
 	/**
-	 * ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop
+	 * ISO 8601 time the agent last reported finishing a turn (Claude Code or Grok Stop
 	 * hook), or null. Set even when agentActivity did not change, e.g. a reply so
 	 * quick that 'working' was never observed.
 	 */
@@ -83,7 +83,7 @@ export interface PublicReply {
 	text: string;
 	/** ISO 8601 completion time. */
 	endedAt: string;
-	source: 'claude-stop-hook' | 'codex-transcript';
+	source: 'claude-stop-hook' | 'codex-transcript' | 'grok-stop-hook';
 	truncated?: true;
 }
 
@@ -110,7 +110,7 @@ export interface CreateSessionOptions {
 	/** 'new' (default) always starts a fresh conversation; 'resume' continues an earlier one. */
 	startMode?: 'new' | 'resume';
 	/**
-	 * Conversation to resume (only with startMode 'resume'). Required for Claude
+	 * Conversation to resume (only with startMode 'resume'). Required for Claude and Grok
 	 * (its session id); optional for Codex (omit to resume the latest in cwd).
 	 */
 	resumeId?: string;

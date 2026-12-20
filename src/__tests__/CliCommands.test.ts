@@ -454,17 +454,18 @@ describe('handleWait', () => {
 		});
 	});
 
-	it('waits through Claude idle for Stop, or settles on a new question', async () => {
-		const target = info();
+	it.each(['claude', 'grok'] as const)('waits through %s idle for Stop, or settles on a new question', async agentKind => {
+		const target = info({ agentKind });
 		const ctx = ctxOver(fakeApi([target]));
 		const start = ctx.now();
 		const params = { id: 'child', since: new Date(start).toISOString(), timeout: '0' };
+		ctx.replyMode = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
 		ctx.agentSignalChangedAt = () => start + 1;
 		target.agentActivityChangedAt = new Date(start + 1).toISOString();
 		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
 		ctx.replyMode = () => 'stop-disabled';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
-		ctx.replyMode = () => 'claude-stop-hook';
+		ctx.replyMode = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
 		target.agentActivity = 'blocked';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
 		ctx.agentSignalChangedAt = () => start;
@@ -590,7 +591,7 @@ describe('registerCliCommands', () => {
 describe('startup and submission', () => {
 	const send = { caller: 'parent', id: 'child', text: 'task' };
 
-	it.each(['claude', 'codex'] as const)('gates a custom %s profile unless forced', async agentKind => {
+	it.each(['claude', 'codex', 'grok'] as const)('gates a custom %s profile unless forced', async agentKind => {
 		const api = fakeApi([info({ agentKind, cliId: 'custom', agentReadyAt: null })]);
 		const ctx = ctxOver(api);
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: false, error: { code: 'not_ready' } });
@@ -611,7 +612,7 @@ describe('startup and submission', () => {
 		expect(api.mocks.sendMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(['none', 'grok', 'agy'] as const)('skips readiness and confirmation for %s', async agentKind => {
+	it.each(['none', 'agy'] as const)('skips readiness and confirmation for %s', async agentKind => {
 		const ctx = ctxOver(fakeApi([info({ agentKind, agentReadyAt: null })]));
 		const start = ctx.now();
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: true, submitted: null });
@@ -707,7 +708,7 @@ describe('handleReply', () => {
 			expect(await handleReply(ctx, { id, since: time })).toContain('no_new_reply');
 		}
 	});
-	it.each(['claude-stop-hook', 'codex-transcript'] as const)('retries idle %s until a newer completion arrives', async mode => {
+	it.each(['claude-stop-hook', 'codex-transcript', 'grok-stop-hook'] as const)('retries idle %s until a newer completion arrives', async mode => {
 		const fresh = { ...reply, source: mode, endedAt: '2026-11-26T01:00:00.001Z', truncated: true };
 		const getLastReply = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(reply).mockResolvedValue(fresh);
 		const ctx = ctxOver(fakeApi([info()], { getLastReply }));

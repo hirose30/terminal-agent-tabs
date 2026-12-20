@@ -118,13 +118,13 @@ describe('toPublicSessionInfo', () => {
 		]);
 	});
 
-	it('exposes the first ready time for a custom agent profile', () => {
+	it.each(['codex', 'grok'] as const)('exposes the first ready time for a custom %s profile', agentKind => {
 		const deadline = Date.parse('2026-10-12T08:00:06.000Z');
-		const session = makeSession({ cliId: 'custom', agentKind: 'codex', readiness: { deadline, idleSince: deadline } });
-		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind: 'codex', agentReadyAt: '2026-10-12T08:00:06.000Z' });
+		const session = makeSession({ cliId: 'custom', agentKind, readiness: { deadline, idleSince: deadline } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: '2026-10-12T08:00:06.000Z' });
 	});
 
-	it.each(['grok', 'agy'] as const)('reports %s without readiness', agentKind => {
+	it.each(['agy'] as const)('reports %s without readiness', agentKind => {
 		const session = makeSession({ agentKind, readiness: { deadline: 1, idleSince: 0 } });
 		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: null });
 	});

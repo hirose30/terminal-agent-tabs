@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Hook relay for Claude Code → Obsidian plugin.
+Hook relay for Claude Code and Grok → Obsidian plugin.
 Reads JSON from stdin (sent by Claude Code hooks),
 adds the hook type, and appends to a JSONL file.
 
@@ -16,6 +16,55 @@ import sys
 import json
 import os
 import time
+import re
+
+
+def grok_answer(data):
+    text = data.get("lastAssistantMessage", data.get("last_assistant_message"))
+    # Grok clips Stop messages after 32768 characters. The unified TUI
+    # includes a JSONL transcript with the complete final assistant row.
+    clipped = re.search(r"… \[\+\d+ chars\]$", text or "")
+    if text and not clipped:
+        return text
+    filename = data.get("transcriptPath") or data.get("transcript_path")
+    session = data.get("sessionId") or data.get("session_id")
+    if not filename or not session or os.path.basename(filename) != session + ".jsonl":
+        return text
+    try:
+        with open(filename, "rb") as transcript:
+            transcript.seek(max(0, os.fstat(transcript.fileno()).st_size - 8 * 1024 * 1024))
+            row = json.loads(transcript.read().rstrip().rsplit(b"\n", 1)[-1])
+        content = row["message"]["content"]
+        if row["role"] == "assistant" and all(part["type"] == "text" for part in content):
+            full = "".join(part["text"] for part in content)
+            if not clipped or full.startswith(text[:clipped.start()].rstrip()):
+                return full
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return text
+
+
+def grok_event(data):
+    # Do not copy user prompts, tool arguments or error details into the log.
+    event = data.get("hook_event_name")
+    if not event:
+        event = "".join(word.title() for word in data.get("hookEventName", "").split("_"))
+    if data.get("subagentType") or data.get("agent_type"):
+        return None
+    result = {"hook_event_name": event, "session_id": data.get("sessionId") or data.get("session_id")}
+    expected = os.getenv("TAT_GROK_ID")
+    if expected and expected != result["session_id"]:
+        return None
+    if event == "Stop":
+        if data.get("reason", "end_turn") != "end_turn" or os.getenv("TAT_GROK_STOP") == "0":
+            return None
+        result["lastAssistantMessage"] = grok_answer(data)
+    elif event == "Notification":
+        kind = data.get("notificationType") or data.get("notification_type")
+        if kind != "permission_prompt" or os.getenv("TAT_GROK_NOTIFY") == "0":
+            return None
+        result["notificationType"] = kind
+    return result
 
 
 def main():
@@ -47,6 +96,10 @@ def main():
     if not isinstance(data, dict):
         data = {"raw": data}
 
+    if hook_type == "grok":
+        data = grok_event(data)
+        if not data or not tat_session_id:
+            return
     data["hook"] = hook_type
     data["tat_logged_at"] = logged_at
     if tat_session_id:

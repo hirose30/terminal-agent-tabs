@@ -144,6 +144,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
+			// Grok reports both via hooks. Generic transcript matches can duplicate
+			// notifications or mistake quoted approval text for a real prompt.
+			if (this.sessionManager.getSession(sessionId)?.agentKind === 'grok' &&
+				(event.kind === 'task_complete' || (event.kind === 'action_needed' && !event.agentActivity))) return;
 			if (event.kind === 'activity_update') {
 				this.sessionManager.updateSessionActivity(sessionId, 'screen-unblocked');
 			} else if (event.kind === 'action_needed') {
@@ -428,6 +432,15 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	}
 
 	private handleHookEvent(event: import('./HookEventMonitor').HookEvent): void {
+		if (event.source === 'grok') {
+			const id = event.tatSessionId;
+			const session = id && this.sessionManager.getSession(id);
+			if (!session || session.agentKind !== 'grok') return;
+			if (event.silentActivity) {
+				this.sessionManager.updateSessionActivity(session.sessionId, event.silentActivity, { loggedAtMs: event.loggedAtMs });
+				return;
+			}
+		}
 		// AskUserQuestion shows its picker without firing any Notification
 		// hook, so its PreToolUse line is the only "waiting on the user"
 		// signal. Flip the activity dot only — like every agent_event it

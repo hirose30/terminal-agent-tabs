@@ -2,7 +2,7 @@ import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
 import { findRollout, readCodexReply } from './CodexReply';
-import { stopCompletion, type ReplyMode } from './LastReply';
+import { isStopMode, stopCompletion, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -25,6 +25,7 @@ import type {
 } from './types';
 import { isSafeResumeKey } from './PersistedSessionState';
 import { buildHookSettingsPayload } from './HookLogMaintenance';
+import { grokHome, grokSessionExists, installGrokHooks } from './GrokAgent';
 import { sessionEnv } from './SpawnEnv';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
@@ -206,7 +207,7 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(sessionId: string, profile: CliProfile): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string, profile: CliProfile, resumeKey?: string): NodeJS.ProcessEnv {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
@@ -234,6 +235,19 @@ export class SessionManager {
 		if (this.plugin.settings.enableShellCwdTracking && shell.endsWith('zsh')) {
 			env.TAT_REAL_ZDOTDIR = process.env.ZDOTDIR || os.homedir();
 			env.ZDOTDIR = this.shellIntegrationDir();
+		}
+		if (resolveAgentKind(profile) === 'grok') {
+			try {
+				installGrokHooks(grokHome(os.homedir()));
+				if (resumeKey && resolveResumeStrategy(profile) === 'assign-id') env.TAT_GROK_ID = resumeKey;
+				env.TAT_GROK_RELAY = path.join(this.pluginDir, 'resources', 'hook-relay.py');
+				env.TAT_GROK_LOG = this.plugin.getEffectiveHookEventsFilePath();
+				env.TAT_GROK_STOP = this.plugin.settings.hookLogStopEnabled ? '1' : '0';
+				env.TAT_GROK_NOTIFY = this.plugin.settings.hookLogNotificationEnabled ? '1' : '0';
+			} catch (error) {
+				console.warn('[TerminalAgentTabs] Cannot install Grok hooks', error);
+				new Notice('Grok hooks could not be installed. Check the console for details.');
+			}
 		}
 		return env;
 	}
@@ -363,6 +377,9 @@ export class SessionManager {
 		try {
 			let real = cwd;
 			try { real = fs.realpathSync(cwd); } catch { /* fall back to the raw path */ }
+			if (resolveAgentKind(this.resolveCliProfile(cliId)) === 'grok') {
+				return grokSessionExists(grokHome(os.homedir()), real, sessionId);
+			}
 			const transcript = claudeTranscriptPath(this.resolveCliProfile(cliId), real, sessionId, os.homedir());
 			return fs.existsSync(transcript);
 		} catch {
@@ -456,10 +473,10 @@ export class SessionManager {
 
 		let coreArgs: string[];
 		if (strategy === 'assign-id' && resumeKey) {
-			// Tier1 (Claude): deterministic per-tab id — assign on new, resume by id on restore.
+			const grok = resolveAgentKind(profile) === 'grok';
 			coreArgs = startMode === 'continue'
-				? [...base, '--resume', resumeKey]
-				: [...base, '--session-id', resumeKey];
+				? [...base, grok ? '-r' : '--resume', resumeKey]
+				: [...base, grok ? '-s' : '--session-id', resumeKey];
 		} else if (strategy === 'continue-latest' && startMode === 'continue') {
 			// Tier1 (Codex): resume this tab's exact prior session by id when we captured one,
 			// so two codex tabs in the same cwd don't both grab `--last` (which would collapse
@@ -616,7 +633,7 @@ export class SessionManager {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv(sessionId, profile)
+				env: this.getSpawnEnv(sessionId, profile, resumeKey)
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {
@@ -662,8 +679,8 @@ export class SessionManager {
 			exitCode: null,
 			createdAt: new Date(),
 			cliId: profile.id,
-			replyMode: kind === 'codex' ? 'codex-transcript' : kind === 'claude'
-				? (this.plugin.settings.hookLogStopEnabled ? 'claude-stop-hook' : 'stop-disabled') : 'unsupported',
+			replyMode: kind === 'codex' ? 'codex-transcript' : kind === 'claude' || kind === 'grok'
+				? (this.plugin.settings.hookLogStopEnabled ? `${kind}-stop-hook` : 'stop-disabled') : 'unsupported',
 			codexSessionsDir: kind === 'codex' ? codexSessionsDir : undefined,
 			supportsResume: launchCommand.supportsResume,
 			launchCwd,
@@ -930,16 +947,16 @@ export class SessionManager {
 	}
 
 	getReplyMode(sessionId: string): ReplyMode {
-		const mode = this.sessions.get(sessionId)?.replyMode;
-		if (mode === 'claude-stop-hook' && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
-		return mode ?? 'unsupported';
+		const mode = this.sessions.get(sessionId)?.replyMode ?? 'unsupported';
+		if (isStopMode(mode) && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
+		return mode;
 	}
 
 	async getLastReply(sessionId: string): Promise<PublicReply | null> {
 		const session = this.sessions.get(sessionId);
 		if (!session) return null;
 		const mode = this.getReplyMode(sessionId);
-		if (mode === 'claude-stop-hook') return session.lastReply ?? null;
+		if (isStopMode(mode)) return session.lastReply ?? null;
 		if (mode === 'codex-transcript' && !session.codexSessionId) this.tryCaptureCodexSessionId(session);
 		const { codexSessionId: id, codexSessionsDir: root } = session;
 		if (mode !== 'codex-transcript' || !id || !root) return null;
@@ -969,10 +986,14 @@ export class SessionManager {
 			const stop = stopCompletion(reply, loggedAtMs, Date.now());
 			if (session.lastTurnEndedAt && stop.endedAt < session.lastTurnEndedAt) return;
 			session.lastTurnEndedAt = stop.endedAt;
-			if (stop.reply && this.getReplyMode(sessionId) === 'claude-stop-hook') session.lastReply = stop.reply;
+			const mode = this.getReplyMode(sessionId);
+			if (stop.reply && isStopMode(mode)) session.lastReply = { ...stop.reply, source: mode };
 			// A delayed Stop must not clear a newer spinner or permission prompt.
 			if (session.agentActivityChangedAt && stop.endedAt < session.agentActivityChangedAt) return;
 		}
+		// A polled Grok submission can arrive after the live approval or idle title.
+		if (session.agentKind === 'grok' && loggedAtMs && session.agentActivityChangedAt
+			&& loggedAtMs < session.agentActivityChangedAt.getTime()) return;
 		// A generated Codex tab label also parses as idle, even before the first PTY byte.
 		if (source !== 'default' && session.status === 'running') {
 			session.readiness = nextReadyTime(session.agentKind, session.readiness, event, Date.now());

@@ -4,11 +4,13 @@
  * events using cmux-style substring matching.
  */
 
+import { grokHookEvent } from './GrokAgent';
 import * as fs from 'fs';
 import type { NotificationType } from './types';
 import { isOverSizeLimit, planRotation, applyRotationPlan } from './HookLogMaintenance';
 
 export interface HookEvent {
+	silentActivity?: 'osc-idle' | 'osc-working' | 'hook-stop';
 	notificationType: NotificationType;
 	notificationTitle: string;
 	soundKind: 'action' | 'complete' | 'event';
@@ -229,6 +231,7 @@ export function parseHookLine(line: string): HookEvent | null {
 		(typeof payload.tat_session_id === 'string' && payload.tat_session_id.trim()) || undefined;
 	const agentSessionId =
 		(typeof payload.session_id === 'string' && payload.session_id.trim()) || undefined;
+	if (rawEventType === 'grok') return grokHookEvent(payload, { tatSessionId, agentSessionId, loggedAtMs });
 	const rawNotificationType =
 		(typeof payload.notification_type === 'string' && payload.notification_type.trim()) || undefined;
 	const toolName =

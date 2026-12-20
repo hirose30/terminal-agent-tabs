@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { nextReadyTime, readyAt, READY_MAX_SETTLE_MS, READY_QUIET_MS } from '../AgentReadiness';
 
 describe('first agent readiness', () => {
-	it.each([['claude', 'osc-idle'], ['codex', 'osc-codex-idle']] as const)('requires an idle title and quiet output for %s', (kind, title) => {
+	it.each([['claude', 'osc-idle'], ['codex', 'osc-codex-idle'], ['grok', 'osc-idle']] as const)('requires an idle title and quiet output for %s', (kind, title) => {
 		let time = nextReadyTime(kind, undefined, 'output', 0);
 		expect(readyAt(kind, time, 5000)).toBeNull();
 		time = nextReadyTime(kind, time, title, 5000);
@@ -42,7 +42,7 @@ describe('first agent readiness', () => {
 
 	it('ignores input and unsupported profiles', () => {
 		expect(nextReadyTime('claude', undefined, 'user-input', 1)).toBeUndefined();
-		for (const kind of ['none', 'grok', 'agy'] as const) {
+		for (const kind of ['none', 'agy'] as const) {
 			expect(nextReadyTime(kind, undefined, 'osc-idle', 1)).toBeUndefined();
 			expect(readyAt(kind, { deadline: 1, idleSince: 0 }, 5000)).toBeNull();
 		}

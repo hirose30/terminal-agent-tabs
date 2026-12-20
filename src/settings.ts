@@ -154,7 +154,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 			const renderAgentSettings = () => {
 				const kind = resolveAgentKind(profile);
 				const label = agentLabels[kind];
-				const description = 'Controls conversation resume, Claude hooks, and screen detection.';
+				const description = 'Controls conversation resume, agent hooks, and screen detection.';
 				agentSetting.setDesc((profile.agentKind ?? 'auto') === 'auto'
 					? `Auto detect: ${label}. ${description}` : description);
 				resumeWarning.toggleClass('is-hidden', !shouldShowResumeWarning(profile));

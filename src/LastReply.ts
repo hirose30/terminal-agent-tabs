@@ -4,6 +4,10 @@ export type ReplyMode = PublicReply['source'] | 'stop-disabled' | 'unsupported';
 
 const MAX_REPLY_BYTES = 1024 * 1024;
 
+export function isStopMode(mode: ReplyMode): mode is 'claude-stop-hook' | 'grok-stop-hook' {
+	return mode === 'claude-stop-hook' || mode === 'grok-stop-hook';
+}
+
 export function stopCompletion(text: string | undefined, loggedAtMs: number | undefined, readAtMs: number) {
 	const endedAt = new Date(loggedAtMs ?? readAtMs);
 	return { endedAt, reply: text === undefined ? undefined : makeReply(text, endedAt, 'claude-stop-hook') };

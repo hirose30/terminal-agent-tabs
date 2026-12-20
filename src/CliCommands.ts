@@ -1,5 +1,5 @@
 import { supportsReadiness } from './AgentReadiness';
-import type { ReplyMode } from './LastReply';
+import { isStopMode, type ReplyMode } from './LastReply';
 import type { CliData, CliFlags, CliHandler } from 'obsidian';
 import {
 	MAX_OPENED_BY_LENGTH,
@@ -160,7 +160,7 @@ export function isWaitSettled(
 	if (sinceMs === undefined) return true;
 	if (target.lastTurnEndedAt && Date.parse(target.lastTurnEndedAt) > sinceMs) return true;
 	if (agentChangedMs === undefined || agentChangedMs <= sinceMs) return false;
-	if (mode !== 'claude-stop-hook' || target.agentActivity === 'blocked') return true;
+	if (!isStopMode(mode) || target.agentActivity === 'blocked') return true;
 	// Interrupted turns and some slash commands go idle without a Stop.
 	return target.agentActivity === 'idle' && now - agentChangedMs >= STOP_GRACE_MS;
 }
@@ -313,7 +313,7 @@ export async function handleReply(ctx: CliContext, params: CliData): Promise<str
 		if (!findSession(ctx.api, id)) return cliError('not_found', 'no open tab with that id');
 		const mode = ctx.replyMode(id);
 		if (mode === 'unsupported') return cliError('reply_unavailable', 'this tab does not report replies. Try read');
-		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Claude Code Stop logging is disabled for this tab; try read');
+		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Stop logging is disabled for this tab; try read');
 		const reply = await ctx.api.getLastReply(id);
 		const target = findSession(ctx.api, id);
 		if (!target) return cliError('not_found', 'no open tab with that id');

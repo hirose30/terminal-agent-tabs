@@ -40,7 +40,7 @@ export function shouldShowAgentNotice(profile: CliProfile, notifiedIds: Readonly
 export function resolveResumeStrategy(profile: CliProfile): ResumeStrategy {
 	if (profile.resumeStrategy) return profile.resumeStrategy;
 	const kind = resolveAgentKind(profile);
-	return kind === 'claude' ? 'assign-id' : kind === 'codex' ? 'continue-latest' : 'none';
+	return kind === 'claude' || kind === 'grok' ? 'assign-id' : kind === 'codex' ? 'continue-latest' : 'none';
 }
 
 /** The caller supplies the transcript format, including legacy strategy overrides. */
@@ -58,6 +58,7 @@ function claudeProjectsRoot(profile: CliProfile, homeDir: string): string {
 
 export function conversationSearchDir(profile: CliProfile, homeDir: string): string | undefined {
 	const strategy = resolveResumeStrategy(profile);
+	if (strategy === 'assign-id' && resolveAgentKind(profile) === 'grok') return undefined;
 	if (strategy === 'assign-id') return claudeProjectsRoot(profile, homeDir);
 	if (strategy === 'continue-latest') return codexSessionsRoot(profile, homeDir);
 	return undefined;

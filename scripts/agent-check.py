@@ -194,6 +194,7 @@ class Check:
         screen = self.read()["text"]
         s = self.sessions()[self.sid]
         kind = s["agentKind"]
+        self.cancel_key = "ctrl-c" if kind == "grok" else "esc"
         extra, self.task = KNOBS.get(self.a.profile, KNOBS.get(kind, (10, TASK)))
         if self.a.extra_wait is not None:
             extra = self.a.extra_wait
@@ -405,19 +406,20 @@ class Check:
                 current = self.read()["text"]
                 if approval_prompt(current):
                     declined = now()
-                    esc = self.call("send", caller=CALLER, id=self.sid, key="esc")
+                    # Grok's Esc moves focus away from the picker, leaving the request pending.
+                    sent = self.call("send", caller=CALLER, id=self.sid, key=self.cancel_key)
                     for _ in ticks(5):
                         cleared = self.read()["agentActivity"] != "blocked"
                         if cleared:
                             break
                     self.judge(
                         "C5",
-                        blocked and cleared and esc.get("ok") and now() - declined <= 5,
-                        code(esc)
-                        or f"esc, blocked before={blocked}, checked +{now() - declined:.2f}s",
+                        blocked and cleared and sent.get("ok") and now() - declined <= 5,
+                        code(sent)
+                        or f"{self.cancel_key}, blocked before={blocked}, checked +{now() - declined:.2f}s",
                     )
                     return
-                reason = "prompt disappeared before esc"
+                reason = "prompt disappeared before cancellation"
         for key in ("S4", "C5"):
             if key not in self.rows:
                 self.result(key, "SKIP", f"{reason}, file created={path.exists()}")
