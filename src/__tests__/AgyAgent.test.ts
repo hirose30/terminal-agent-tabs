@@ -10,6 +10,7 @@ import { installManagedHooks, relayEnv } from '../ManagedHooks';
 import { nextAgentActivity } from '../AgentActivity';
 import { nextReadyTime, readyAt } from '../AgentReadiness';
 import { parseHookLine } from '../HookEventMonitor';
+import { detectTitle } from '../OscParser';
 import { OutputMonitor } from '../OutputMonitor';
 import { buildPersistedSessionState, parsePersistedSessionState } from '../PersistedSessionState';
 
@@ -25,6 +26,25 @@ function tempHome() {
 afterEach(() => {
 	vi.useRealTimers();
 	for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true });
+});
+
+describe('agy titles', () => {
+	it.each([
+		['Antigravity CLI · Run Shell Command Touch', 'Run Shell Command Touch'],
+		['Antigravity CLI · Multiple Choice Color Preference', 'Multiple Choice Color Preference'],
+		['⚑ 1 needs you · Antigravity CLI · Run Shell Command Touch', 'Run Shell Command Touch'],
+		['⚑ 1 needs you · Antigravity CLI · Interactive Color Preference Prompt', 'Interactive Color Preference Prompt'],
+		['Antigravity CLI', ''],
+		['⚑ 1 needs you · Antigravity CLI', ''],
+		['⚑ 12 needs you · Antigravity CLI · Part One · Details', 'Part One · Details']
+	])('extracts the conversation without signaling activity for %s', (title, cleanTitle) => {
+		expect(detectTitle(title, 'agy')).toEqual({ state: null, cleanTitle, clearsBlocked: false });
+	});
+
+	it('retains the shared spinner and star signals', () => {
+		expect(detectTitle('⠂ Task', 'agy')).toEqual({ state: 'working', cleanTitle: 'Task', clearsBlocked: false });
+		expect(detectTitle('✳ Task', 'agy')).toEqual({ state: 'idle', cleanTitle: 'Task', clearsBlocked: false });
+	});
 });
 
 describe('agy hooks', () => {

@@ -3,6 +3,7 @@ import { agyHookConfig, handleAgyHook, parseAgyHook } from './AgyAgent';
 import { readiness, type Definition } from './definition';
 import { prefixTitles } from './prefixes';
 
+const conversationTitle = /^(?:⚑\s+\d+ needs you\s+·\s+)?Antigravity CLI(?:\s+·\s+(.*))?$/;
 const ready = /^>(?:\s.*)?\n─{3,}\n\? for shortcuts\b/m;
 export const agy: Definition = {
 	settle: { settleMs: 250, maxSettleMs: 1500 },
@@ -19,7 +20,14 @@ export const agy: Definition = {
 			handleAgyHook(session, event.agy, event.loggedAtMs ?? Date.now(), home, update)
 	},
 	kind: 'agy', label: 'agy', priority: 10, executables: ['agy'], wrappers: ['agy-'], profileIds: ['agy'],
-	resume: 'agy-conversation', args: { resume: '--conversation' }, readiness, titles: prefixTitles,
+	resume: 'agy-conversation', args: { resume: '--conversation' }, readiness,
+	titles: [
+		...prefixTitles,
+		{
+			id: 'conversation', priority: 10, region: 'title', all: [conversationTitle],
+			outcome: { type: 'title', state: null, clean: conversationTitle }
+		}
+	],
 	screens: [
 		{
 			id: 'question', priority: 50, region: 'footer',

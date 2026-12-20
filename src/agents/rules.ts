@@ -4,6 +4,7 @@ import type { AgentActivityState } from '../types';
 type State = Exclude<AgentActivityState, 'unknown'>;
 export type Outcome =
 	| { type: 'title'; state: State; clean?: RegExp; clearsBlocked?: boolean }
+	| { type: 'title'; state: null; clean: RegExp; clearsBlocked?: never }
 	| { type: 'startup'; kind: 'Confirmation' | 'Announcement'; reason: string | RegExp }
 	| { type: 'screen'; state: State; interrupt?: boolean; questionKeys?: readonly string[]; message?: string | RegExp }
 	| { type: 'notify'; notification: 'action_needed' | 'task_complete' }
