@@ -1,3 +1,4 @@
+import { toPublicSessionInfo } from '../PublicApi';
 import { OutputMonitor } from '../OutputMonitor';
 import type { CodexRuntime } from '../agents/CodexRuntime';
 import { screenActivity } from '../ActivitySignals';
@@ -975,4 +976,22 @@ it.each([true, false])('sees a brief Claude composer before typing with Stop log
 	expect(session.agentActivity).toBe('idle');
 	expect(session.lastTurnEndedAt).toBeUndefined();
 	monitor.destroy();
+});
+
+it('holds the Codex resume picker through idle and spinner titles until dismissed', () => {
+	const { manager, session, notifyTerminal } = tab('codex');
+	session.createdAt = new Date();
+	manager.updateSessionActivity('tab', 'osc-clear-idle');
+	manager.checkStartupScreen('tab', 'Resume a previous session\nSearch: \n› Previous turn\nEnter to resume · Esc to start a new session');
+	manager.updateSessionActivity('tab', 'osc-working');
+	manager.updateSessionActivity('tab', 'osc-clear-idle');
+	vi.advanceTimersByTime(6000);
+	expect(toPublicSessionInfo(session)).toMatchObject({
+		agentActivity: 'blocked', agentReadyAt: null, startupScreen: 'Confirmation: Codex session picker'
+	});
+	expect(notifyTerminal).toHaveBeenCalledOnce();
+	expect(notifyTerminal).toHaveBeenCalledWith('tab', 'action_needed', 'Confirmation: Codex session picker');
+	manager.checkStartupScreen('tab', '› Ask Codex to do anything');
+	vi.advanceTimersByTime(1000);
+	expect(toPublicSessionInfo(session).agentReadyAt).not.toBeNull();
 });

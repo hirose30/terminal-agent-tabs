@@ -23,14 +23,12 @@ export class CodexRuntime implements AgentRuntime {
 
 	private get sessions() { return this.host.sessions; }
 
-	prepare(root: string, cwd: string) {
+	prepare(root: string, cwd: string, resume?: CodexLaunch['resume']) {
 		const capture = new CodexSessionCapture({ sessionsDir: root, debug: this.host.debug });
-		const launch = capture.prepareLaunch(cwd);
+		const launch = capture.prepareLaunch(cwd, resume);
 		return (session: Session, onCaptured?: (id: string) => void) => {
-			if (launch) {
-				this.pendingCaptures.set(session, { capture, launch, onCaptured, pollUntil: 0 });
-				void this.captureCodexSessionId(session);
-			}
+			this.pendingCaptures.set(session, { capture, launch, onCaptured, pollUntil: 0 });
+			if (resume !== 'picker') void this.captureCodexSessionId(session);
 			if (session.capabilities?.completion && session.capabilities.reply === 'codex-transcript') {
 				session.transcriptRoot = root;
 				void this.monitorCodex(session);
@@ -38,12 +36,30 @@ export class CodexRuntime implements AgentRuntime {
 		};
 	}
 
+	// Guard the initial draw and partial redraws even if the picker text
+	// is clipped. The rendered rule still owns a picker that stays open.
+	startup(session: Session): string | undefined {
+		const launch = this.pendingCaptures.get(session)?.launch;
+		if (launch?.resume === 'picker' && launch.selectionMs === undefined) return 'Confirmation: Codex session picker';
+	}
+
 	input(session: Session, data: string): void {
 		const pending = this.pendingCaptures.get(session);
-		if (pending && data.includes('\r')) pending.launch.enterMs ??= Date.now();
+		if (!pending) return;
+		const { launch } = pending;
+		// Dismissing another startup screen is not a picker selection.
+		if (launch.resume === 'picker' && session.startupScreen && session.startupScreen !== this.startup(session)) return;
+		if (!data.includes('\r') && !(launch.resume === 'picker' && data === '\x1b')) return;
+		const now = Date.now();
+		if (launch.resume === 'picker' && launch.selectionMs === undefined) launch.selectionMs = now;
+		else if (launch.resume || launch.enterMs === undefined) launch.enterMs = now;
+		// A selection or quick first turn may happen long after launch and
+		// without any spinner to restart the initial capture window.
+		if (launch.resume) void this.captureCodexSessionId(session);
 	}
 
 	title(session: Session, working: boolean): void {
+		if (this.startup(session)) return;
 		this.codexCompletions.get(session)?.title(working, Date.now());
 	}
 
@@ -75,7 +91,7 @@ export class CodexRuntime implements AgentRuntime {
 
 	async read(session: Session): Promise<PublicReply | null> {
 		const sessionId = session.sessionId;
-		if (!session.agentSessionId) this.tryCaptureCodexSessionId(session);
+		if (!session.agentSessionId) await this.tryCaptureCodexSessionId(session);
 		const { agentSessionId: id, transcriptRoot: root } = session;
 		if (!id || !root) return null;
 		const file = session.transcriptPath ?? await findRollout(root, id);
@@ -85,23 +101,18 @@ export class CodexRuntime implements AgentRuntime {
 		return this.sessions.get(sessionId) === session && session.agentSessionId === id ? reply : null;
 	}
 
-	/**
-	 * Tier1 (Codex) B3 fix. Codex picks its own session id, so after launching a codex tab we
-	 * watch the profile’s sessions directory for the rollout this spawn created (cwd match, created at/after
-	 * the spawn time) and record its id on the session. getState() then persists it so restore
-	 * can `codex resume <id>` instead of `--last`. Best-effort: any failure leaves the prior id
-	 * intact and restore falls back to `--last` (no regression). Re-runs on resume too, so a
-	 * fork-on-resume id is picked up; an append-on-resume keeps the existing id.
-	 */
-	private tryCaptureCodexSessionId(session: Session): void {
+	/** Resolve live peers and claims after scanning, then claim without yielding. */
+	private async tryCaptureCodexSessionId(session: Session): Promise<void> {
 		const pending = this.pendingCaptures.get(session);
 		if (!pending || this.sessions.get(session.sessionId) !== session) return;
+		const resumed = pending.launch.resume ? await pending.capture.resumeCandidates(pending.launch) : [];
+		if (this.sessions.get(session.sessionId) !== session || this.pendingCaptures.get(session) !== pending) return;
 		const peers: CodexLaunch[] = [];
 		for (const other of this.sessions.values()) {
 			const peer = this.pendingCaptures.get(other);
 			if (other !== session && peer && other.status === 'running') peers.push(peer.launch);
 		}
-		const result = pending.capture.findForLaunch(pending.launch, this.getClaimedCodexSessionIds(session.sessionId), peers);
+		const result = pending.capture.findForLaunch(pending.launch, this.getClaimedCodexSessionIds(session.sessionId), peers, resumed);
 		if (!result) return;
 		this.pendingCaptures.delete(session);
 		const { id, file } = result;
@@ -124,7 +135,7 @@ export class CodexRuntime implements AgentRuntime {
 		if (polling) return;
 		try {
 			while (Date.now() < pending.pollUntil && this.sessions.get(session.sessionId) === session) {
-				this.tryCaptureCodexSessionId(session);
+				await this.tryCaptureCodexSessionId(session);
 				if (!this.pendingCaptures.has(session)) return;
 				await new Promise((resolve) => window.setTimeout(resolve, 1000));
 			}
@@ -145,6 +156,7 @@ export class CodexRuntime implements AgentRuntime {
 		while (running()) {
 			await new Promise(resolve => window.setTimeout(resolve, 750));
 			if (!running()) break;
+			if (session.startupScreen || this.startup(session)) continue;
 			// Restores already know the conversation ID. Fresh launches get
 			// their path directly from capture, including after late input.
 			const { agentSessionId: id, transcriptRoot: root } = session;

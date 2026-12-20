@@ -39,7 +39,8 @@ export interface RuntimeHost {
 }
 
 export interface AgentRuntime {
-	prepare(root: string, cwd: string): (session: Session, onCaptured?: (id: string) => void) => void;
+	prepare(root: string, cwd: string, resume?: 'picker' | 'latest'): (session: Session, onCaptured?: (id: string) => void) => void;
+	startup?(session: Session): string | undefined;
 	drop(id: string): void;
 	retained(id: string): string | undefined;
 	input(session: Session, data: string): void;

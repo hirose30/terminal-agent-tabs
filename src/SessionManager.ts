@@ -25,13 +25,12 @@ import { countBlockedSessions, isPromptAnswer } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
 	Session,
-	StartMode,
 	TabLaunchConfig,
 	CliProfile,
 	ResumeStrategy
 } from './types';
 import { isSafeResumeKey } from './PersistedSessionState';
-import { resumeDefinition, launchArgs, supportsResume, transcriptRoot } from './agents/resume';
+import { resumeDefinition, launchArgs, implicitResume, type LaunchMode, supportsResume, transcriptRoot } from './agents/resume';
 import { sessionEnv } from './SpawnEnv';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
@@ -396,7 +395,7 @@ export class SessionManager {
 		}
 	}
 
-	private buildLaunchCommand(profile: CliProfile, hookArgs: string[], startMode: StartMode, additionalArgs: string[], resumeKey?: string, agentId?: string, conversationId?: string) {
+	private buildLaunchCommand(profile: CliProfile, hookArgs: string[], startMode: LaunchMode, additionalArgs: string[], resumeKey?: string, agentId?: string, conversationId?: string) {
 		const canResume = supportsResume(profile);
 		const args = launchArgs(profile, hookArgs, startMode, additionalArgs, resumeKey, agentId, conversationId);
 
@@ -433,7 +432,7 @@ export class SessionManager {
 		sessionId: string,
 		onData: (data: string) => void,
 		onExit: (exitCode: number) => void,
-		startMode: StartMode = 'new',
+		startMode: LaunchMode = 'new',
 		launchConfig?: Partial<TabLaunchConfig>,
 		cwd?: string,
 		resumeKey?: string,
@@ -484,7 +483,7 @@ export class SessionManager {
 		const stderrDecoder = new StringDecoder('utf8');
 		const defaultHeader = `${profile.displayName} Session`;
 
-		const attach = root ? runtime?.prepare(root, launchCwd) : undefined;
+		const attach = root ? runtime?.prepare(root, launchCwd, implicitResume(profile, startMode, agentId)) : undefined;
 		try {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
@@ -555,6 +554,7 @@ export class SessionManager {
 		this.notifyChange();
 
 		attach?.(session, onCaptured);
+		if (runtime?.startup?.(session)) this.checkStartupScreen(sessionId, '');
 
 		if (childProcess.stdout) {
 			childProcess.stdout.on('data', (data: Buffer) => {
@@ -843,7 +843,7 @@ export class SessionManager {
 		const session = this.sessions.get(id);
 		if (!session || session.status !== 'running') return;
 		session.settlement?.render(text);
-		const screen = startupScreen(text);
+		const screen = startupScreen(text) ?? session.runtime?.startup?.(session);
 		const prompt = agents[session.agentKind].visiblePrompt;
 		if (prompt && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
 			if (!screen && prompt.test(text)) {

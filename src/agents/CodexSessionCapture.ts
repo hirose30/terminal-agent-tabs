@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { readRolloutTail, rolloutFiles } from './CodexReply';
 
 export interface CodexSessionMeta {
 	id: string;
@@ -40,8 +41,10 @@ export interface CodexLaunch {
 	realCwd: string;
 	spawnMs: number;
 	workingMs?: number;
+	selectionMs?: number;
 	enterMs?: number;
 	baseline: ReadonlySet<string>;
+	resume?: 'picker' | 'latest';
 }
 
 function qualifies(meta: CodexSessionMeta, launch: CodexLaunch): boolean {
@@ -61,7 +64,7 @@ function selectRollout(launch: CodexLaunch, files: CodexSessionMeta[], peers: Co
 	const best = candidates[0];
 	if (!best || (candidates[1] && distance(best) === distance(candidates[1]))) return null;
 	const rivals = peers.filter(other => other !== launch && other.root === launch.root &&
-		other.realCwd === launch.realCwd && qualifies(best, other));
+		other.realCwd === launch.realCwd && !other.resume && qualifies(best, other));
 	if (!rivals.length) return best;
 
 	// A launch-only poll must not take a neighbor's first prompt before its
@@ -87,6 +90,37 @@ function selectRollout(launch: CodexLaunch, files: CodexSessionMeta[], peers: Co
 	return candidates[launches.indexOf(launch)];
 }
 
+// A picker can't own writes made before the choice. A later prompt can
+// supply stronger evidence than the choice when persistence is deferred.
+function resumeTime(launch: CodexLaunch, written: number): number | undefined {
+	if (!launch.resume) return;
+	const start = launch.resume === 'picker' ? launch.selectionMs : launch.spawnMs;
+	if (start === undefined || written < start) return;
+	return Math.max(start, ...[launch.enterMs, launch.workingMs].filter((t): t is number => t !== undefined && t <= written));
+}
+
+// The header retains the original start date. Check an actual timestamped
+// JSONL record as well as mtime so touching an old file isn't a resume.
+async function recentWrite(file: string, since: number): Promise<number | undefined> {
+	const stat = await fs.promises.stat(file);
+	if (stat.mtimeMs < since - STAT_SKEW_MS || !stat.size) return;
+	const stamp = await readRolloutTail(file, text => {
+		const rows = text.split('\n');
+		let latest: number | null = null;
+		for (let i = 0; i < rows.length - 1; i++) {
+			if (!rows[i].includes('"timestamp"')) continue;
+			try {
+				const row = JSON.parse(rows[i]) as { timestamp?: string };
+				const at = Date.parse(row.timestamp ?? '');
+				if (at >= since) return at;
+				if (Number.isFinite(at)) latest = at;
+			} catch { /* ignore malformed records */ }
+		}
+		return latest;
+	});
+	return stamp !== null && stamp >= since ? stamp : undefined;
+}
+
 export class CodexSessionCapture {
 	private readonly sessionsDir: string;
 	private readonly now: () => number;
@@ -109,13 +143,47 @@ export class CodexSessionCapture {
 
 	/** Snapshot once before spawning. A late first prompt must reuse the original
 	 * metadata time and baseline, but check the current owners on every scan. */
-	prepareLaunch(cwd: string): CodexLaunch {
+	prepareLaunch(cwd: string, resume?: CodexLaunch['resume']): CodexLaunch {
 		const realCwd = this.resolveRealCwd(cwd);
-		const baseline = this.snapshotRolloutIds(realCwd, this.now() - START_WINDOW_MS.before);
-		return { root: this.sessionsDir, realCwd, spawnMs: this.now(), baseline };
+		const baseline = resume ? new Set<string>() : this.snapshotRolloutIds(realCwd, this.now() - START_WINDOW_MS.before);
+		return { root: this.sessionsDir, realCwd, spawnMs: this.now(), baseline, resume };
 	}
 
-	findForLaunch(launch: CodexLaunch, claimed: ReadonlySet<string>, peers: CodexLaunch[] = []) {
+	/** Scan older creation days asynchronously, only for an ID-less resume. */
+	async resumeCandidates(launch: CodexLaunch): Promise<CodexSessionMeta[]> {
+		const since = launch.resume === 'picker' ? launch.selectionMs : launch.spawnMs;
+		if (!launch.resume || since === undefined) return [];
+		const candidates: CodexSessionMeta[] = [];
+		const check = async (file: string) => {
+			const writtenMs = await recentWrite(file, since).catch(() => undefined);
+			if (writtenMs === undefined) return;
+			const meta = this.readCodexSessionMeta(file);
+			if (meta && this.resolveRealCwd(meta.cwd) === launch.realCwd) candidates.push({ ...meta, writtenMs });
+		};
+		const batch: Promise<void>[] = [];
+		for await (const file of rolloutFiles(launch.root)) {
+			batch.push(check(file));
+			if (batch.length === 32) await Promise.all(batch.splice(0));
+		}
+		await Promise.all(batch);
+		return candidates.sort((a, b) => a.writtenMs - b.writtenMs);
+	}
+
+	findForLaunch(launch: CodexLaunch, claimed: ReadonlySet<string>, peers: CodexLaunch[] = [], resumed: CodexSessionMeta[] = []) {
+		if (launch.resume) {
+			for (const meta of resumed) {
+				if (claimed.has(meta.id)) continue;
+				const at = resumeTime(launch, meta.writtenMs);
+				if (at === undefined) continue;
+				const rival = peers.some(other => {
+					if (other === launch || other.root !== launch.root || other.realCwd !== launch.realCwd) return false;
+					if (!other.resume) return qualifies(meta, other);
+					return (resumeTime(other, meta.writtenMs) ?? -Infinity) >= at;
+				});
+				if (!rival) return meta;
+			}
+			return null;
+		}
 		const files = this.findCandidateRollouts(launch.realCwd, launch.spawnMs - START_WINDOW_MS.before)
 			.filter(meta => !claimed.has(meta.id));
 		return selectRollout(launch, files, peers);

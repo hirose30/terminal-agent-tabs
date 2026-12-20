@@ -514,7 +514,7 @@ export class ClaudeSessionView extends ItemView {
 			}
 		}
 
-		this.startSession(startMode, { cwd: this.launchCwd ?? undefined });
+		this.startSession(startMode, { cwd: this.launchCwd ?? undefined, restore: isRestore });
 		// Focus terminal after session starts so user can type immediately
 		if (this.terminal) {
 			this.terminal.focus();
@@ -970,7 +970,7 @@ export class ClaudeSessionView extends ItemView {
 		});
 	}
 
-	private startSession(startMode: StartMode = 'new', options?: { parseOsc?: boolean; showNewSessionOptionOnError?: boolean; cwd?: string }): void {
+	private startSession(startMode: StartMode = 'new', options?: { restore?: boolean; parseOsc?: boolean; showNewSessionOptionOnError?: boolean; cwd?: string }): void {
 		const { parseOsc = true, showNewSessionOptionOnError = false, cwd } = options || {};
 		const launchConfig = this.tabLaunchConfig || this.plugin.sessionManager.getDefaultLaunchConfig();
 		const canResume = this.plugin.sessionManager.isResumeSupportedForConfig(launchConfig);
@@ -1034,7 +1034,7 @@ export class ClaudeSessionView extends ItemView {
 				(exitCode: number) => {
 					this.handleProcessExit(exitCode);
 				},
-				effectiveStartMode,
+				options?.restore && effectiveStartMode === 'continue' ? 'restore' : effectiveStartMode,
 				launchConfig,
 				cwd,
 				this.resumeKey ?? undefined,
