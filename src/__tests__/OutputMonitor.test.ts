@@ -57,6 +57,14 @@ describe('OutputMonitor', () => {
 			}));
 		});
 
+		it('leaves Codex completion to the transcript monitor', () => {
+			const cb = vi.fn();
+			monitor.onEvent(cb);
+			monitor.feed('s1', 'Task completed successfully', { profile: 'codex' });
+			vi.advanceTimersByTime(3000);
+			expect(cb).not.toHaveBeenCalled();
+		});
+
 		it('fires task_complete for completion message after idle', () => {
 			const cb = vi.fn();
 			monitor.onEvent(cb);

@@ -77,6 +77,12 @@ function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<Public
 }
 
 describe('toPublicSessionInfo', () => {
+	it('masks even a settled deadline behind a startup screen', () => {
+		const startupScreen = 'Announcement: Your 2026 Codex Recap';
+		const session = makeSession({ startupScreen, readiness: { deadline: 1, idleSince: 0 } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ startupScreen, agentReadyAt: null });
+	});
+
 	it('maps session fields to the public shape', () => {
 		expect(toPublicSessionInfo(makeSession())).toEqual({
 			sessionId: 'sess-1',
@@ -456,6 +462,16 @@ describe('createPublicApi().sendMessage', () => {
 		});
 		return { api, events };
 	}
+
+	it('withholds the delayed Enter if a startup screen appears during paste', async () => {
+		const session = makeSession({ process: fakeProcess(true) });
+		const { api, events } = setup(session);
+		const pending = api.sendMessage('sess-1', 'task');
+		session.startupScreen = 'Confirmation: folder trust';
+		await expect(pending).resolves.toBe(false);
+		await expect(api.sendMessage('sess-1', 'task')).resolves.toBe(false);
+		expect(events).toEqual(['write:"task"', `delay:${SUBMIT_DELAY_MS}`]);
+	});
 
 	it('types the text, waits, then presses Enter as a separate write', async () => {
 		const { api, events } = setup(makeSession({ process: fakeProcess(true) }));

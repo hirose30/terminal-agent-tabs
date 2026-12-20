@@ -144,9 +144,11 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
+			const session = this.sessionManager.getSession(sessionId);
+			if (session?.startupScreen) return;
 			// Grok reports both via hooks. Generic transcript matches can duplicate
 			// notifications or mistake quoted approval text for a real prompt.
-			if (this.sessionManager.getSession(sessionId)?.agentKind === 'grok' &&
+			if (session?.agentKind === 'grok' &&
 				(event.kind === 'task_complete' || (event.kind === 'action_needed' && !event.agentActivity))) return;
 			if (event.kind === 'activity_update') {
 				this.sessionManager.updateSessionActivity(sessionId, 'screen-unblocked');
@@ -498,6 +500,14 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				this.sessionManager.findSessionIdByAgentSessionId(agentSessionId),
 			fallback: () => this.sessionManager.resolveNotificationSessionId()
 		});
+	}
+
+	notifyTerminal(id: string, type: 'action_needed' | 'task_complete', message: string): void {
+		const complete = type === 'task_complete';
+		const title = complete ? 'Task complete' : 'Action needed';
+		this.notificationStore.addNotification(id, type, title, message, 'terminal');
+		if (this.settings.enableHookNotifications) new Notice('[' + title + '] ' + message, complete ? 5000 : 10000);
+		this.playHookNotificationSound(complete ? 'complete' : 'action');
 	}
 
 	private playHookNotificationSound(kind: 'action' | 'complete' | 'event'): void {

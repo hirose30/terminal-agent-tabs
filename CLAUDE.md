@@ -85,6 +85,8 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
 | `GrokAgent.ts` | `GrokAgent.test.ts` covers titles, UUID and workspace checks, managed hook isolation, relay routing, permission requests, silent cancellations and failures, 300-line and clipped answers. Grok uses `assign-id`, supports readiness, submission and Stop waits, and adds `grok-stop-hook` to `PublicReply.source`. |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
+| `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
+| `CodexCompletion.ts` | Appended replies, resume history, split writes, Esc, fallback and duplicate suppression |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
 

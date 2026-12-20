@@ -1,6 +1,7 @@
 import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
+import { CodexCompletion } from './CodexCompletion';
 import { findRollout, readCodexReply } from './CodexReply';
 import { isStopMode, stopCompletion, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
@@ -11,7 +12,8 @@ import { FileSystemAdapter, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { nextReadyTime } from './AgentReadiness';
+import { startupScreen } from './StartupScreen';
+import { nextReadyTime, supportsReadiness } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import { CodexSessionCapture, type CodexLaunch } from './CodexSessionCapture';
 import { countBlockedSessions, isAgentSignal, nextAgentActivity } from './AgentActivity';
@@ -62,6 +64,7 @@ export class SessionManager {
 		onCaptured?: (id: string) => void;
 		pollUntil: number;
 	}>();
+	private codexCompletions = new WeakMap<Session, CodexCompletion>();
 	private codexSessionClaims: Map<string, string> = new Map();
 	private droppedSessionMetadata: Map<string, { codexSessionId: string; expiresAt: number }> = new Map();
 
@@ -439,6 +442,29 @@ export class SessionManager {
 		}
 	}
 
+	private async monitorCodex(session: Session): Promise<void> {
+		const monitor = new CodexCompletion(session.createdAt.getTime());
+		this.codexCompletions.set(session, monitor);
+		const running = () => this.sessions.get(session.sessionId) === session && session.status === 'running';
+		let retryLookup = 0;
+		while (running()) {
+			await new Promise(resolve => window.setTimeout(resolve, 750));
+			if (!running()) break;
+			// Restores already know the conversation ID. Fresh launches get
+			// their path directly from capture, including after late input.
+			const { codexSessionId: id, codexSessionsDir: root } = session;
+			if (!session.codexRolloutPath && id && root && Date.now() >= retryLookup) {
+				retryLookup = Date.now() + 15000;
+				const file = await findRollout(root, id);
+				if (file && session.codexSessionId === id) session.codexRolloutPath = file;
+			}
+			const path = session.codexRolloutPath;
+			const messages = await monitor.poll(path, Date.now());
+			if (!running() || path !== session.codexRolloutPath) continue;
+			for (const message of messages) this.plugin.notifyTerminal(session.sessionId, 'task_complete', message);
+		}
+	}
+
 	private getClaimedCodexSessionIds(currentSessionId: string): Set<string> {
 		this.pruneDroppedSessionMetadata();
 		const ids = new Set<string>();
@@ -705,6 +731,8 @@ export class SessionManager {
 			void this.captureCodexSessionId(session);
 		}
 
+		if (kind === 'codex') void this.monitorCodex(session);
+
 		if (childProcess.stdout) {
 			childProcess.stdout.on('data', (data: Buffer) => {
 				session.readiness = nextReadyTime(session.agentKind, session.readiness, 'output', Date.now());
@@ -930,6 +958,7 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
+				if (!session.startupScreen) this.codexCompletions.get(session)?.input(data);
 				const pending = this.pendingCaptures.get(session);
 				if (pending && data.includes('\r')) pending.launch.enterMs ??= Date.now();
 			} catch {
@@ -967,6 +996,24 @@ export class SessionManager {
 		return this.sessions.get(sessionId) === session && session.codexSessionId === id ? reply : null;
 	}
 
+	/** Run after xterm parses output, before the slower settled-output rules. */
+	checkStartupScreen(id: string, text: string): void {
+		const session = this.sessions.get(id);
+		if (!session || session.status !== 'running') return;
+		const screen = startupScreen(text);
+		if (screen === session.startupScreen) return;
+		session.startupScreen = screen;
+		session.readiness = undefined;
+		if (screen) {
+			this.updateSessionActivity(id, 'screen-blocked');
+			this.plugin.notifyTerminal(id, 'action_needed', screen);
+		} else {
+			this.updateSessionActivity(id, 'screen-unblocked');
+			// Some TUIs leave the idle title unchanged across dismissal.
+			if (supportsReadiness(session.agentKind)) this.updateSessionActivity(id, 'osc-idle');
+		}
+	}
+
 	/**
 	 * Apply an observed activity event (OSC title prefix or hook) through the
 	 * transition rules in AgentActivity.ts. No-ops when the state does not
@@ -980,6 +1027,11 @@ export class SessionManager {
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
+		// Only the rendered screen can release a startup block, even after Esc.
+		if (session.startupScreen && event !== 'screen-blocked') return;
+		if (source !== 'default' && (event === 'osc-working' || event === 'osc-codex-idle')) {
+			this.codexCompletions.get(session)?.title(event === 'osc-working', Date.now());
+		}
 		// A turn that ends while already idle (a quick reply whose spinner was never seen)
 		// changes no state, so record the turn end itself for API callers waiting on a reply.
 		if (event === 'hook-stop') {
@@ -995,7 +1047,7 @@ export class SessionManager {
 		if (session.agentKind === 'grok' && loggedAtMs && session.agentActivityChangedAt
 			&& loggedAtMs < session.agentActivityChangedAt.getTime()) return;
 		// A generated Codex tab label also parses as idle, even before the first PTY byte.
-		if (source !== 'default' && session.status === 'running') {
+		if (!session.startupScreen && source !== 'default' && session.status === 'running') {
 			session.readiness = nextReadyTime(session.agentKind, session.readiness, event, Date.now());
 		}
 		const next = nextAgentActivity(session.agentActivity, event);
