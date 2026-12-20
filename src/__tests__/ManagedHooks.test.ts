@@ -20,8 +20,8 @@ describe('managed hook launch setting', () => {
 	it.each(['grok', 'agy'] as const)('skips all writes and relay variables for %s when off', kind => {
 		const launch = (enabled: boolean) => prepareManagedHooks(kind, enabled, home, '/relay', '/log');
 		const disabled = launch(false);
-		expect(disabled).toEqual({ kind: 'none', env: {} });
-		expect(supportsReadiness(disabled.kind)).toBe(false);
+		expect(disabled).toEqual({ kind, env: {} });
+		expect(supportsReadiness(disabled.kind)).toBe(true);
 		expect(fs.readdirSync(home)).toEqual([]);
 
 		const file = kind === 'agy'

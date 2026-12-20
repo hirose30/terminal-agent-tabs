@@ -1,3 +1,5 @@
+import { screenActivity } from './ActivitySignals';
+import { readIds } from './agents/ids';
 import { Plugin, WorkspaceLeaf, Notice, FuzzySuggestModal, App, Editor, FileSystemAdapter } from 'obsidian';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -24,7 +26,6 @@ import {
 	type SessionListDensity,
 	type TabLaunchConfig,
 } from './types';
-import { hookActivityEvent, preToolUseActivityEvent } from './AgentActivity';
 import { migrateCliProfiles, migrateHookInstallation, type LegacySettingsShape } from './SettingsMigration';
 import { trimLogFileIfOversized } from './HookLogMaintenance';
 import {
@@ -107,7 +108,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 			{
 				api: this.api,
 				agentSignalChangedAt: (id) => this.sessionManager.getSession(id)?.agentSignalChangedAtMs,
-				replyMode: (id) => this.sessionManager.getReplyMode(id),
+				capabilities: (id) => this.sessionManager.getSession(id)?.capabilities,
+				replySource: (id) => this.sessionManager.getReplyMode(id),
 				now: () => Date.now(),
 				sleep: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 			}
@@ -145,18 +147,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
 			const session = this.sessionManager.getSession(sessionId);
-			if (!session || session.startupScreen || session.managedHooksDisabled) return;
-			if (event.kind === 'agy_screen') {
-				const activity = session.agentActivity;
-				if (event.screen === 'interrupted') this.sessionManager.updateSessionActivity(sessionId, 'hook-stop');
-				else if (activity === 'blocked') this.sessionManager.updateSessionActivity(sessionId, 'hook-working');
-				else if (event.screen === 'ready') this.sessionManager.updateSessionActivity(sessionId, 'screen-ready');
-			} else if (event.kind === 'activity_update') {
-				this.sessionManager.updateSessionActivity(sessionId, 'screen-unblocked');
-			} else if (event.kind === 'action_needed') {
-				if (event.agentActivity === 'blocked') {
-					this.sessionManager.updateSessionActivity(sessionId, 'screen-blocked');
-				}
+			if (!session || session.startupScreen) return;
+			const activity = screenActivity(session, event);
+			if (activity) this.sessionManager.updateSessionActivity(sessionId, activity);
+			if (event.kind === 'action_needed') {
 				this.notificationStore.addNotification(
 					sessionId, 'action_needed', 'Action Needed', event.message, 'terminal'
 				);
@@ -436,55 +430,11 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	}
 
 	private handleHookEvent(event: import('./HookEventMonitor').HookEvent): void {
-		// A repeated relay record must not emit a second completion or sound.
-		if (event.notificationType === 'task_complete' && event.tatSessionId && event.loggedAtMs !== undefined) {
-			const endedAt = this.sessionManager.getSession(event.tatSessionId)?.lastTurnEndedAt;
-			if (endedAt && event.loggedAtMs <= endedAt.getTime()) return;
-		}
-		if (event.agy && !this.sessionManager.applyAgyHook(event.tatSessionId, event.agy, event.loggedAtMs)) return;
-		if (event.source === 'grok') {
-			const id = event.tatSessionId;
-			const session = id && this.sessionManager.getSession(id);
-			if (!session || session.agentKind !== 'grok') return;
-			if (event.silentActivity) {
-				this.sessionManager.updateSessionActivity(session.sessionId, event.silentActivity, { loggedAtMs: event.loggedAtMs });
-				return;
-			}
-		}
-		// AskUserQuestion shows its picker without firing any Notification
-		// hook, so its PreToolUse line is the only "waiting on the user"
-		// signal. Flip the activity dot only — like every agent_event it
-		// stays silent (no notification, no sound).
-		const preToolUseEvent = preToolUseActivityEvent(event.toolName);
-		if (preToolUseEvent) {
-			const target = this.resolveHookTargetSessionId(event);
-			if (target) {
-				this.sessionManager.updateSessionActivity(target, preToolUseEvent);
-			}
-		}
-
-		// Skip agent_event notifications (e.g. pre-tool-use) as they are
-		// high-frequency informational events that don't require user attention.
-		if (event.notificationType === 'agent_event') {
-			return;
-		}
-
 		const targetSessionId = this.resolveHookTargetSessionId(event);
+		this.sessionManager.applyHook(targetSessionId, event, () => this.notifyHook(targetSessionId, event));
+	}
 
-		// Drive the agent activity state from the hook stream. The heuristic
-		// fallback can still mis-attribute the event when several sessions
-		// run at once; that is self-repairing: if 'blocked' lands on a
-		// session that is actually mid-turn, its next braille spinner title
-		// flips it straight back to 'working'.
-		if (targetSessionId && !event.agy) {
-			const activityEvent = hookActivityEvent(event.notificationType, event.rawNotificationType);
-			if (activityEvent) {
-				// Never attach reply text to a heuristic fallback tab.
-				const reply = targetSessionId === event.tatSessionId ? event.lastAssistantMessage : undefined;
-				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent, { reply, loggedAtMs: event.loggedAtMs });
-			}
-		}
-
+	private notifyHook(targetSessionId: string, event: import('./HookEventMonitor').HookEvent): void {
 		this.notificationStore.addNotification(
 			targetSessionId,
 			event.notificationType,
@@ -528,7 +478,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				if (kind === 'action') {
 					window.setTimeout(() => {
 						try {
-							electron.shell.beep();
+							electron.shell?.beep();
 						} catch {
 							// ignore
 						}
@@ -631,7 +581,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 					return false;
 				}
 			},
-			claudeTranscriptExists: (cwd, id, cliId) => manager.claudeTranscriptExists(cwd, id, cliId)
+			conversationExists: (cwd, id, cliId) => manager.conversationExists(cwd, id, cliId)
 		};
 	}
 
@@ -696,8 +646,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				cwd: request.cwd,
 				startMode: request.startMode === 'resume' ? 'continue' : 'new',
 				resumeKey: request.resumeKey,
-				codexSessionId: request.codexSessionId,
-				agyConversationId: request.agyConversationId,
+				...readIds(request),
 				background: request.background
 			}
 		};

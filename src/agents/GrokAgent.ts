@@ -1,19 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import type { TitleActivity } from './OscParser';
-import type { HookEvent } from './HookEventMonitor';
-
-export function grokTitle(title: string): TitleActivity {
-	if (title !== 'grok' && !title.endsWith(' - grok')) return { state: null, cleanTitle: title };
-	if (/^⚠️? Action required - /.test(title)) return { state: 'blocked', cleanTitle: title };
-	const spinner = title.match(/^[\u2800-\u28ff]\s+(.*)$/);
-	return { state: spinner || title.startsWith('- ') ? 'working' : 'idle', cleanTitle: spinner?.[1] ?? title };
-}
-
-export function grokHome(home: string): string {
-	const configured = process.env.GROK_HOME;
-	return configured && path.isAbsolute(configured) ? configured : path.join(home, '.grok');
-}
+import type { HookEvent } from '../HookEventMonitor';
 
 export function grokSessionExists(root: string, cwd: string, id: string): boolean {
 	if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return false;

@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
-import { grokHookConfig, grokSessionExists } from '../GrokAgent';
+import { grokHookConfig, grokSessionExists } from '../agents/GrokAgent';
 import { installManagedHooks, relayEnv } from '../ManagedHooks';
 import { parseTitleActivity } from '../OscParser';
 import { parseHookLine } from '../HookEventMonitor';

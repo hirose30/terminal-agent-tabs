@@ -1,0 +1,11 @@
+{
+  "agy-working": "  line 30\n⣟  Generating...\n────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────\nesc to cancel                                        auto · Gemini Neon · medium",
+  "agy-idle": "────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                      auto · Gemini Neon · medium",
+  "agy-blocked": "Requesting permission for:\n   pwd\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel         auto · Gemini Neon · medium · ⚑ 1 needs you · alt+[ agents",
+  "grok-working": "   ⠸ Running 5 stop hooks… 0.3s                             4.3s ⇣27.7k [stop]\n  ╭──────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                        │\n  ╰────────────────────────────────────────── Grok 4.7 (high) · auto-review ─╯\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts              [unified]",
+  "grok-idle": "  ╭──────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                        │\n  ╰────────────────────────────────────────── Grok 4.7 (high) · auto-review ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]",
+  "grok-blocked": "3 (●) Yes, proceed\n4 (○) No, reject (type to add feedback)\nTab:next option",
+  "codex-blocked": "Would you like to run the following command?\n› 1. Yes, proceed (y)\nPress enter to confirm or esc to cancel",
+  "claude-idle": "────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  ◆ccpr|Opus 5.5(xhigh)|t3|●10%|7d●38%/f—(12/21 09:00)\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent",
+  "none-trust": "Do you trust the contents of this directory?\n Yes, proceed       y\n No, quit       n"
+}

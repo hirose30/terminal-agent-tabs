@@ -31,7 +31,7 @@ export class SessionSidebarView extends ItemView {
 		return 'terminal';
 	}
 
-	onOpen(): void {
+	onOpen(): Promise<void> {
 		const container = this.containerEl.children[1] as HTMLElement;
 		container.empty();
 		container.addClass('claude-sidebar-container');
@@ -61,9 +61,10 @@ export class SessionSidebarView extends ItemView {
 		this.registerEvent(layoutChangeRef);
 
 		this.render();
+		return Promise.resolve();
 	}
 
-	onClose(): void {
+	onClose(): Promise<void> {
 		if (this.unsubscribeNotifications) {
 			this.unsubscribeNotifications();
 			this.unsubscribeNotifications = null;
@@ -80,6 +81,7 @@ export class SessionSidebarView extends ItemView {
 			clearTimeout(this.renderDebounceTimer);
 			this.renderDebounceTimer = null;
 		}
+		return Promise.resolve();
 	}
 
 	/** Debounce render calls to avoid excessive DOM rebuilds. */

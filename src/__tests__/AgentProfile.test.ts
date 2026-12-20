@@ -1,6 +1,7 @@
+import { claudeTranscriptPath, codexSessionsRoot, conversationSearchDir } from '../agents/resume';
 import { describe, expect, it } from 'vitest';
 import {
-	agentConfigEnv, claudeTranscriptPath, codexSessionsRoot, conversationSearchDir,
+	agentConfigEnv,
 	resolveAgentKind, resolveConfigDir, resolveResumeStrategy, shouldShowAgentNotice, shouldShowResumeWarning
 } from '../AgentProfile';
 import type { CliProfile, ResumeStrategy } from '../types';

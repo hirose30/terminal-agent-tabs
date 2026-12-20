@@ -51,7 +51,7 @@ describe('OutputMonitor', () => {
 			vi.advanceTimersByTime(3000);
 
 			expect(cb).toHaveBeenCalledOnce();
-			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'action_needed',
 				message: expect.any(String),
 			}));
@@ -82,7 +82,7 @@ describe('OutputMonitor', () => {
 			vi.advanceTimersByTime(3000);
 
 			expect(cb).toHaveBeenCalledOnce();
-			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'task_complete',
 				message: expect.any(String),
 			}));
@@ -243,7 +243,7 @@ describe('OutputMonitor', () => {
 
 			vi.advanceTimersByTime(3000);
 
-			expect(cb).toHaveBeenCalledWith(title, expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith(title, expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'action_needed',
 				agentActivity: 'blocked',
 			}));
@@ -264,7 +264,7 @@ describe('OutputMonitor', () => {
 
 			vi.advanceTimersByTime(3000);
 
-			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'action_needed',
 				agentActivity: 'blocked',
 			}));
@@ -286,7 +286,7 @@ describe('OutputMonitor', () => {
 
 			vi.advanceTimersByTime(3000);
 
-			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'action_needed',
 				agentActivity: 'blocked',
 			}));
@@ -307,7 +307,7 @@ describe('OutputMonitor', () => {
 
 			vi.advanceTimersByTime(3000);
 
-			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'action_needed',
 				agentActivity: 'blocked',
 			}));
@@ -328,7 +328,7 @@ describe('OutputMonitor', () => {
 
 			vi.advanceTimersByTime(3000);
 
-			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<OutputEvent>({
+			expect(cb).toHaveBeenCalledWith('s1', expect.objectContaining<Partial<OutputEvent>>({
 				kind: 'action_needed',
 				agentActivity: 'blocked',
 			}));

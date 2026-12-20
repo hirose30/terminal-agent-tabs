@@ -1,3 +1,5 @@
+import { capturedIds } from './agents/ids';
+import { canRestore, needsAssignedId } from './agents/resume';
 import { ItemView, WorkspaceLeaf, Menu, Modal, App, Notice, Platform, ViewStateResult } from 'obsidian';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -6,7 +8,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import type ClaudeCodeTabsPlugin from './main';
 import type { ExplicitTabLaunch, StartMode, TabLaunchConfig } from './types';
-import { OscParser, parseTitleActivity } from './OscParser';
+import { OscParser, detectTitle } from './OscParser';
 import { terminalKeyInput } from './TerminalKeys';
 import { isBlockedClearingInput } from './AgentActivity';
 import { buildTerminalTheme, increaseFontSize, decreaseFontSize } from './TerminalTheme';
@@ -23,13 +25,6 @@ interface ElectronModule {
 }
 interface ElectronRequireWindow extends Window {
 	require?: (module: 'electron') => ElectronModule;
-}
-
-/** xterm private parser API (not part of public types) */
-interface TerminalWithParser extends Terminal {
-	parser?: {
-		registerOscHandler(id: number, cb: (data: string) => boolean): { dispose(): void };
-	};
 }
 
 /** WorkspaceLeaf private DOM properties not exposed in public types */
@@ -70,8 +65,8 @@ export class ClaudeSessionView extends ItemView {
 	// Tier1 resume key (Phase 2): Claude's --session-id. Persisted, reused to --resume on restore.
 	private resumeKey: string | null = null;
 	// Tier1 (Codex): captured codex session id, persisted and reused for `codex resume <id>`.
-	private codexSessionId: string | null = null;
-	private agyConversationId?: string;
+	private agentId: string | null = null;
+	private conversationId?: string;
 	// Launch config captured from a pending new-tab open (consumed synchronously in onOpen).
 	private pendingLaunchConfigCaptured: Partial<TabLaunchConfig> | null = null;
 	// Public-API launch parameters (fixed id/cwd/start mode); null for every other tab.
@@ -153,17 +148,17 @@ export class ClaudeSessionView extends ItemView {
 		// Phase 3: a live cwd (OSC 7) wins over the launch cwd so restore returns to where the user is.
 		const cwd = this.liveCwd ?? session?.launchCwd ?? this.launchCwd ?? this.restoredCwd ?? null;
 		// The live session's captured codex id (refreshed post-launch) wins over the restored one.
-		const codexSessionId =
-			session?.codexSessionId ??
-			this.plugin.sessionManager.getRetainedCodexSessionId(this.sessionId) ??
-			this.codexSessionId ??
+		const agentId =
+			session?.agentSessionId ??
+			this.plugin.sessionManager.getRetainedSessionId(this.sessionId) ??
+			this.agentId ??
 			undefined;
 		const state: Record<string, unknown> = {
 			...base,
 			initialLaunchConfig: { cliId, additionalArgs }
 		};
 		if (cwd) {
-			Object.assign(state, buildPersistedSessionState({ cliId, additionalArgs }, cwd, this.resumeKey ?? undefined, codexSessionId, this.agyConversationId));
+			Object.assign(state, buildPersistedSessionState({ cliId, additionalArgs }, cwd, this.resumeKey ?? undefined, agentId, this.conversationId));
 		}
 		return state;
 	}
@@ -196,8 +191,9 @@ export class ClaudeSessionView extends ItemView {
 			};
 			this.restoredCwd = persisted.cwd;
 			this.resumeKey = persisted.resumeKey ?? null;
-			this.agyConversationId = persisted.agyConversationId;
-			this.codexSessionId = persisted.codexSessionId ?? null;
+			const ids = capturedIds(persisted);
+			this.conversationId = ids.conversationId;
+			this.agentId = ids.agentId ?? null;
 		} else {
 			const launchConfig = stateObj?.initialLaunchConfig;
 			if (launchConfig && typeof launchConfig === 'object') {
@@ -283,7 +279,8 @@ export class ClaudeSessionView extends ItemView {
 		this.statusContainer = container.createDiv({ cls: 'claude-session-status is-hidden' });
 
 		this.debugEnabled = this.isDebugEnabled();
-		this.terminal = new Terminal({
+		// Preserve the legacy cancelEvents option for xterm builds that support it.
+		const terminalOptions = {
 			fontFamily: this.plugin.settings.terminalFontFamily,
 			fontSize: this.plugin.settings.defaultFontSize,
 			lineHeight: 1.0,
@@ -296,7 +293,8 @@ export class ClaudeSessionView extends ItemView {
 			cancelEvents: true,
 			macOptionIsMeta: true,
 			theme: buildTerminalTheme(this.plugin.settings.terminalThemeName)
-		});
+		};
+		this.terminal = new Terminal(terminalOptions);
 
 		this.fitAddon = new FitAddon();
 		this.terminal.loadAddon(this.fitAddon);
@@ -343,7 +341,9 @@ export class ClaudeSessionView extends ItemView {
 		});
 
 		const checkStartup = () => {
-			if (!this.isExited) this.plugin.sessionManager.checkStartupScreen(this.sessionId, this.getVisibleTerminalText());
+			if (this.isExited) return;
+			this.plugin.sessionManager.checkStartupScreen(this.sessionId, this.getVisibleTerminalText());
+			this.plugin.outputMonitor.sample(this.sessionId);
 		};
 		this.terminal.onWriteParsed(checkStartup);
 		this.terminal.onResize(checkStartup);
@@ -487,8 +487,9 @@ export class ClaudeSessionView extends ItemView {
 				// Non-Claude strategies don't resume by this key, but it still names the
 				// tab's scrollback file and persisted state, as on the 'new' path.
 				this.resumeKey = launch.resumeKey ?? crypto.randomUUID();
-				this.agyConversationId = launch.agyConversationId;
-				this.codexSessionId = launch.codexSessionId ?? null;
+				const ids = capturedIds(launch);
+				this.conversationId = ids.conversationId;
+				this.agentId = ids.agentId ?? null;
 			}
 			this.startSession(launch.startMode, { cwd: launch.cwd });
 			if (this.terminal && !launch.background) {
@@ -524,16 +525,8 @@ export class ClaudeSessionView extends ItemView {
 		const config = this.tabLaunchConfig;
 		if (!config) return false;
 		const strategy = this.plugin.sessionManager.getResumeStrategy(config);
-		if (strategy === 'assign-id') {
-			return !!this.resumeKey
-				&& this.plugin.sessionManager.claudeTranscriptExists(this.launchCwd ?? '', this.resumeKey, config.cliId);
-		}
-		if (strategy === 'agy-conversation') return !!this.agyConversationId;
-		if (strategy === 'continue-latest') {
-			// Codex resumes the most recent session scoped to this cwd (best-effort).
-			return !!this.launchCwd;
-		}
-		return false;
+		return canRestore(strategy, this.launchCwd ?? undefined, this.conversationId, () =>
+			!!this.resumeKey && this.plugin.sessionManager.conversationExists(this.launchCwd ?? '', this.resumeKey, config.cliId));
 	}
 
 	async onClose(): Promise<void> {
@@ -689,13 +682,17 @@ export class ClaudeSessionView extends ItemView {
 		// path; peel the activity prefix off in one place so tab/header text
 		// stays clean and the state lands on the session either way.
 		const kind = this.plugin.sessionManager.getSession(this.sessionId)?.agentKind;
-		const { state, cleanTitle } = parseTitleActivity(title, kind);
+		const { state, cleanTitle, clearsBlocked } = detectTitle(title, kind);
+		if (!state && source === 'observed') {
+			const session = this.plugin.sessionManager.getSession(this.sessionId);
+			if (session) session.titleState = undefined;
+		}
 		if (state) {
 			this.plugin.sessionManager.updateSessionActivity(
 				this.sessionId,
 				state === 'working' ? 'osc-working'
 					: state === 'blocked' ? 'osc-blocked'
-						: kind === 'codex' ? 'osc-codex-idle' : 'osc-idle',
+						: clearsBlocked ? 'osc-clear-idle' : 'osc-idle',
 				{ source }
 			);
 		}
@@ -866,7 +863,7 @@ export class ClaudeSessionView extends ItemView {
 		if (!this.terminal) return;
 
 		try {
-			const parser = (this.terminal as TerminalWithParser).parser;
+			const parser = this.terminal?.parser;
 			if (!parser?.registerOscHandler) {
 				return;
 			}
@@ -979,7 +976,7 @@ export class ClaudeSessionView extends ItemView {
 		const strategy = this.plugin.sessionManager.getResumeStrategy(launchConfig);
 		let effectiveStartMode: StartMode = startMode === 'continue' && !canResume ? 'new' : startMode;
 		// Tier1 assign-id needs a key to resume by id; without one, start a fresh conversation.
-		if (strategy === 'assign-id' && effectiveStartMode === 'continue' && !this.resumeKey) {
+		if (needsAssignedId(strategy) && effectiveStartMode === 'continue' && !this.resumeKey) {
 			effectiveStartMode = 'new';
 		}
 
@@ -992,11 +989,12 @@ export class ClaudeSessionView extends ItemView {
 		if (effectiveStartMode === 'new') {
 			this.resumeKey = crypto.randomUUID();
 			// Drop restored IDs before capturing a new conversation.
-			this.agyConversationId = undefined;
-			this.codexSessionId = null;
+			this.conversationId = undefined;
+			this.agentId = null;
 		}
 
 		try {
+			this.plugin.outputMonitor.removeSession(this.sessionId);
 			this.plugin.sessionManager.createSession(
 				this.sessionId,
 				(data: string) => {
@@ -1016,7 +1014,13 @@ export class ClaudeSessionView extends ItemView {
 						// Feed output monitor for pattern detection and last-line tracking
 						this.plugin.outputMonitor.feed(this.sessionId, data, {
 							profile: this.plugin.sessionManager.getOutputDetectionProfile(this.sessionId),
+							hooks: this.plugin.sessionManager.getSession(this.sessionId)?.capabilities?.hooks,
 							getVisibleText: () => this.getVisibleTerminalText(),
+							onPrompt: blocked => {
+								const session = this.plugin.sessionManager.getSession(this.sessionId);
+								if (!session || session.startupScreen || session.titleState || session.capabilities?.hooks) return;
+								this.plugin.sessionManager.updateSessionActivity(this.sessionId, blocked ? 'screen-blocked' : 'screen-unblocked');
+							},
 						});
 						const lastLine = this.plugin.outputMonitor.getLastLine(this.sessionId);
 						if (lastLine) {
@@ -1031,14 +1035,14 @@ export class ClaudeSessionView extends ItemView {
 				launchConfig,
 				cwd,
 				this.resumeKey ?? undefined,
-				this.codexSessionId ?? undefined,
-				(capturedCodexSessionId: string) => {
-					this.codexSessionId = capturedCodexSessionId;
+				this.agentId ?? undefined,
+				(capturedId: string) => {
+					this.agentId = capturedId;
 				},
 				{
-					id: this.agyConversationId,
+					id: this.conversationId,
 					onCaptured: id => {
-						this.agyConversationId = id;
+						this.conversationId = id;
 						this.app.workspace.requestSaveLayout();
 					}
 				}

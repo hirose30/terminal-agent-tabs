@@ -1,9 +1,11 @@
+import { agy } from '../agents/agy';
+import { matchRule, regions } from '../agents/rules';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agyScreen, handleAgyHook, readAgyReply } from '../AgyAgent';
+import { handleAgyHook, readAgyReply } from '../agents/AgyAgent';
 import { installManagedHooks, relayEnv } from '../ManagedHooks';
 import { nextAgentActivity } from '../AgentActivity';
 import { nextReadyTime, readyAt } from '../AgentReadiness';
@@ -80,7 +82,7 @@ describe('agy hooks', () => {
 
 	it('captures the id once, ignores stale work and clears cancellations silently', () => {
 		const onCaptured = vi.fn();
-		const session = { agy: { onCaptured }, createdAt: new Date(10), agentActivityChangedAt: new Date(30), status: 'running' as const };
+		const session = { conversation: { onCaptured }, createdAt: new Date(10), agentActivityChangedAt: new Date(30), status: 'running' as const };
 		const update = vi.fn();
 		const hook = { id, event: 'PreInvocation' as const, complete: false };
 		handleAgyHook(session, hook, 5, '/unused', update);
@@ -120,6 +122,10 @@ describe('agy hooks', () => {
 	});
 });
 
+function agyScreen(lines: string[]) {
+	return matchRule(agy.screens, regions(lines.join('\n')), true)?.id ?? null;
+}
+
 describe('agy screen and activity', () => {
 	const ready = '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n──────\n? for shortcuts    auto · Gemini Neon · medium';
 	const approval = 'Requesting permission for:\n pwd\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n↑/↓ Navigate · tab Amend\nesc to cancel';
@@ -150,7 +156,7 @@ describe('agy screen and activity', () => {
 		expect(callback).toHaveBeenCalledWith('tab', expect.objectContaining({ agentActivity: 'blocked' }));
 		feed('⎿  Interrupted · What should Antigravity CLI do instead?\n────\n>\n────\n? for shortcuts');
 		vi.advanceTimersByTime(300);
-		expect(callback).toHaveBeenLastCalledWith('tab', { kind: 'agy_screen', screen: 'interrupted' });
+		expect(callback).toHaveBeenLastCalledWith('tab', { kind: 'screen', screen: 'interrupted' });
 		monitor.destroy();
 	});
 });

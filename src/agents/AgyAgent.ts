@@ -1,10 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { setTimeout as sleep } from 'timers/promises';
-import type { Session } from './types';
-import type { HookEvent } from './HookEventMonitor';
-import { makeReply } from './LastReply';
-import type { PublicReply } from './PublicApi';
+import type { Session } from '../types';
+import type { HookEvent } from '../HookEventMonitor';
+import { makeReply } from '../LastReply';
+import type { PublicReply } from '../PublicApi';
 
 const events = ['SessionStart', 'PreInvocation', 'Stop'] as const;
 
@@ -46,15 +46,6 @@ export function parseAgyHook(data: Record<string, unknown>, tatSessionId?: strin
 	};
 }
 
-export function agyScreen(lines: string[]): 'approval' | 'ready' | 'interrupted' | null {
-	const text = lines.map(line => line.trim()).join('\n');
-	if (/^>\s*\d+\.\s+\S/m.test(text) && /↑\/↓ Navigate/.test(text)
-		&& (/Run this command\?/.test(text) || /Requesting permission for:/.test(text))
-		&& /esc to cancel/i.test(text)) return 'approval';
-	if (!/^>(?:\s.*)?\n─{3,}\n\? for shortcuts\b/m.test(text)) return null;
-	return /Interrupted · What should Antigravity CLI do instead\?\n─+\n>\n/.test(text) ? 'interrupted' : 'ready';
-}
-
 // Only the last step of the completed invocation can be the answer. Never
 // backtrack to an earlier response while agy is flushing the transcript.
 export async function readAgyReply(home: string, hook: AgyHook, endedAt: Date, firstStep = 0): Promise<PublicReply | null> {
@@ -86,11 +77,11 @@ export async function readAgyReply(home: string, hook: AgyHook, endedAt: Date, f
 // Hook polling can trail the screen. A delayed invocation must not hide a
 // newer approval. A delayed Stop can still supply the previous turn's reply.
 export function handleAgyHook(
-	session: Pick<Session, 'agy' | 'status' | 'createdAt' | 'agentActivityChangedAt' | 'lastTurnEndedAt'>,
+	session: Pick<Session, 'conversation' | 'status' | 'createdAt' | 'agentActivityChangedAt' | 'lastTurnEndedAt'>,
 	hook: AgyHook, loggedAtMs: number, home: string,
 	update: (event: 'hook-working' | 'hook-stop') => void
 ): boolean {
-	const state = session.agy;
+	const state = session.conversation;
 	if (!state || session.status !== 'running' || loggedAtMs < session.createdAt.getTime()) return false;
 	if (session.lastTurnEndedAt && loggedAtMs < session.lastTurnEndedAt.getTime()) return false;
 	if (state.id !== hook.id) {

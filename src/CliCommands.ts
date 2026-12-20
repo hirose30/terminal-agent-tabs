@@ -61,7 +61,8 @@ export class CliInputError extends Error {
 export interface CliContext {
 	api: TerminalAgentTabsApi;
 	agentSignalChangedAt: (id: string) => number | undefined;
-	replyMode: (id: string) => ReplyMode;
+	capabilities?: (id: string) => import('./agents/hooks').Capabilities | undefined;
+	replySource: (id: string) => ReplyMode;
 	now: () => number;
 	sleep: (ms: number) => Promise<void>;
 }
@@ -149,6 +150,10 @@ export function checkControl(
 	return null;
 }
 
+function supports(ctx: CliContext, session: PublicSessionInfo, feature: 'readiness' | 'submission' = 'readiness') {
+	return ctx.capabilities?.(session.sessionId)?.[feature] ?? supportsReadiness(session.agentKind);
+}
+
 export function isWaitSettled(
 	target: PublicSessionInfo,
 	sinceMs: number | undefined,
@@ -177,7 +182,7 @@ async function waitForReady(ctx: CliContext, id: string, timeout: number) {
 		if (!session) return null;
 		const waitedMs = ctx.now() - start;
 		const ready = !session.startupScreen && session.agentReadyAt !== null && session.agentActivity !== 'working';
-		if (ready || (!session.startupScreen && !supportsReadiness(session.agentKind)) || waitedMs >= timeout) return { session, ready, waitedMs };
+		if (ready || (!session.startupScreen && !supports(ctx, session)) || waitedMs >= timeout) return { session, ready, waitedMs };
 		await ctx.sleep(Math.min(WAIT_POLL_MS, timeout - waitedMs));
 	}
 }
@@ -273,7 +278,7 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		if (keys) return sendKeys(ctx, id, keys);
 		return cliError('confirmation_pending', target.startupScreen);
 	}
-	if (!force && target && supportsReadiness(target.agentKind) && target.agentReadyAt === null) {
+	if (!force && target && supports(ctx, target) && target.agentReadyAt === null) {
 		return cliError('not_ready', 'the agent is still starting; wait until=ready first');
 	}
 	if (keys) return sendKeys(ctx, id, keys);
@@ -288,7 +293,7 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		if (screen) return cliError('confirmation_pending', screen);
 		return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
 	}
-	const submitted = noenter || !target || !supportsReadiness(target.agentKind) ? null : await confirmSubmission(ctx, id, sentMs);
+	const submitted = noenter || !target || !supports(ctx, target, 'submission') ? null : await confirmSubmission(ctx, id, sentMs);
 	if (submitted === false) {
 		return cliError('not_submitted', 'the text may still be in the input box; read the screen and, if needed, press Enter with send key=enter instead of sending the text again');
 	}
@@ -319,7 +324,7 @@ export async function handleReply(ctx: CliContext, params: CliData): Promise<str
 	const deadline = ctx.now() + 2000;
 	for (;;) {
 		if (!findSession(ctx.api, id)) return cliError('not_found', 'no open tab with that id');
-		const mode = ctx.replyMode(id);
+		const mode = ctx.replySource(id);
 		if (mode === 'unsupported') return cliError('reply_unavailable', 'this tab does not report replies. Try read');
 		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Stop logging is disabled for this tab; try read');
 		const reply = await ctx.api.getLastReply(id);
@@ -352,7 +357,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 		const result = await waitForReady(ctx, id, timeout);
 		if (!result) return cliError('not_found', 'no open tab with that id (it may have exited)');
 		const { session, ready, waitedMs } = result;
-		if (!session.startupScreen && !supportsReadiness(session.agentKind)) return cliError('ready_unknown', 'this tab does not report agent readiness');
+		if (!session.startupScreen && !supports(ctx, session)) return cliError('ready_unknown', 'this tab does not report agent readiness');
 		return cliOk({ sessionId: id, settled: ready, reason: session.startupScreen, agentActivity: session.agentActivity, waitedMs });
 	}
 	const startedAt = ctx.now();
@@ -363,7 +368,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 			return cliError('activity_unknown', 'this tab does not report agent activity (plain shell, or an agent TAT cannot track yet)');
 		}
 		const waitedMs = ctx.now() - startedAt;
-		if (isWaitSettled(target, sinceMs, ctx.replyMode(id), ctx.agentSignalChangedAt(id), ctx.now())) {
+		if (isWaitSettled(target, sinceMs, ctx.replySource(id), ctx.agentSignalChangedAt(id), ctx.now())) {
 			return cliOk({ sessionId: id, settled: true, agentActivity: target.agentActivity, waitedMs });
 		}
 		if (waitedMs >= timeout) {

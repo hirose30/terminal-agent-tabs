@@ -16,7 +16,7 @@ export type AgentActivityEvent =
 	/** Codex Action Required title: an approval is waiting for an answer. */
 	| 'osc-blocked'
 	/** Codex plain title: turn ended or approval cleared, including blocked. */
-	| 'osc-codex-idle'
+	| 'osc-clear-idle'
 	/** Notification hook: the agent is waiting for the user's answer. */
 	| 'hook-blocked'
 	/** Strict visible-screen rule: a hook-less CLI is waiting for an answer. */
@@ -27,6 +27,8 @@ export type AgentActivityEvent =
 	| 'hook-stop'
 	/** The user typed into the terminal (any real PTY input). */
 	| 'user-input'
+	| 'screen-idle'
+	| 'screen-working'
 	| 'screen-ready'
 	| 'hook-working';
 
@@ -41,7 +43,7 @@ export function isAgentSignal(event: AgentActivityEvent, source?: 'observed' | '
  *
  * - 'osc-working' wins unconditionally: a running spinner is definitive
  *   evidence the user already answered, so it also clears 'blocked'.
- * - 'hook-stop' and 'osc-codex-idle' set idle, clearing 'blocked' too.
+ * - 'hook-stop' and 'osc-clear-idle' set idle, clearing 'blocked' too.
  * - 'osc-blocked' sets blocked regardless of the previous state.
  * - 'osc-idle' must NOT demote 'blocked': while a permission prompt is on
  *   screen the title carries the same U+2733 prefix as plain idle (measured
@@ -61,6 +63,7 @@ export function nextAgentActivity(
 	switch (event) {
 		case 'screen-ready':
 			return current === 'unknown' ? 'idle' : current;
+		case 'screen-working':
 		case 'hook-working':
 		case 'osc-working':
 			return 'working';
@@ -70,7 +73,8 @@ export function nextAgentActivity(
 			return 'blocked';
 		case 'screen-unblocked':
 			return current === 'blocked' ? 'unknown' : current;
-		case 'osc-codex-idle':
+		case 'screen-idle':
+		case 'osc-clear-idle':
 		case 'hook-stop':
 			return 'idle';
 		case 'osc-idle':
@@ -115,25 +119,6 @@ export function countBlockedSessions(
 		}
 	}
 	return count;
-}
-
-/**
- * Map a PreToolUse hook (by tool_name) to an activity event, or null when
- * the tool must not move the state.
- *
- * AskUserQuestion renders its picker UI without firing any Notification hook
- * (no 'permission_prompt'), so its PreToolUse line is the only signal that
- * the agent is now waiting on the user. Every other tool (Bash, Edit, ...)
- * is just the agent working — no transition.
- *
- * Browsing the picker (arrow keys) does not clear 'blocked' — only a
- * submitted answer does (Enter / lone Esc via isBlockedClearingInput, or
- * the restarted turn's braille title).
- */
-export function preToolUseActivityEvent(
-	toolName: string | undefined
-): AgentActivityEvent | null {
-	return toolName === 'AskUserQuestion' ? 'hook-blocked' : null;
 }
 
 /**

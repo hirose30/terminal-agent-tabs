@@ -1,5 +1,6 @@
+import { classifyHookEvent } from '../agents/ClaudeHooks';
 import { describe, it, expect } from 'vitest';
-import { classifyHookEvent, parseHookLine, resolveHookSessionId } from '../HookEventMonitor';
+import { parseHookLine, resolveHookSessionId } from '../HookEventMonitor';
 
 describe('classifyHookEvent()', () => {
 	it('classifies "notification" event as needs_input', () => {

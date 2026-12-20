@@ -1,11 +1,13 @@
 import type { AgentActivityEvent } from './AgentActivity';
 import type { ResolvedAgentKind } from './AgentProfile';
+import { agents } from './agents';
+import { readiness } from './agents/definition';
 
-export const READY_QUIET_MS = 1000;
-export const READY_MAX_SETTLE_MS = 5000;
+export const READY_QUIET_MS = readiness.quietMs;
+export const READY_MAX_SETTLE_MS = readiness.maxMs;
 
 export function supportsReadiness(kind: ResolvedAgentKind): boolean {
-	return kind !== 'none';
+	return !!agents[kind].readiness;
 }
 
 export interface Readiness {
@@ -21,9 +23,11 @@ export function nextReadyTime(
 	event: AgentActivityEvent | 'output',
 	now: number,
 ): Readiness | undefined {
-	if (!supportsReadiness(kind)) return undefined;
+	const timing = agents[kind].readiness;
+	if (!timing) return undefined;
 	if (state && state.deadline <= now) return state;
 	switch (event) {
+		case 'screen-working':
 		case 'hook-working':
 		case 'osc-working':
 			return undefined;
@@ -32,13 +36,14 @@ export function nextReadyTime(
 		case 'hook-blocked':
 		case 'hook-stop':
 			return { deadline: now, idleSince: now };
+		case 'screen-idle':
 		case 'screen-ready':
 		case 'osc-idle':
-		case 'osc-codex-idle':
+		case 'osc-clear-idle':
 		case 'output': {
 			if (!state && event === 'output') return undefined;
 			const idleSince = state?.idleSince ?? now;
-			return { idleSince, deadline: Math.min(now + READY_QUIET_MS, idleSince + READY_MAX_SETTLE_MS) };
+			return { idleSince, deadline: Math.min(now + timing.quietMs, idleSince + timing.maxMs) };
 		}
 		default:
 			return state;

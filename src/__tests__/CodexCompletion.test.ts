@@ -2,7 +2,7 @@ import { appendFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CodexCompletion } from '../CodexCompletion';
+import { CodexCompletion } from '../agents/CodexCompletion';
 
 function line(ms: number) {
 	return JSON.stringify({

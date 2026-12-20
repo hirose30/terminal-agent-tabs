@@ -1,5 +1,5 @@
 import { promises as fs } from 'fs';
-import { parseCodexReply } from './LastReply';
+import { parseCodexReply } from './CodexMessage';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const FALLBACK_MS = 2500;

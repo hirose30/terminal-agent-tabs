@@ -1,3 +1,5 @@
+import { launchCapabilities } from '../agents/hooks';
+import { DEFAULT_SETTINGS } from '../types';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	CLI_COMMAND_PREFIX,
@@ -71,7 +73,7 @@ function ctxOver(api: TerminalAgentTabsApi, start = Date.parse('2026-11-26T01:00
 		api,
 		clock,
 		agentSignalChangedAt: () => undefined,
-		replyMode: () => 'claude-stop-hook',
+		replySource: () => 'claude-stop-hook',
 		now: () => clock.t,
 		sleep: (ms) => {
 			clock.t += ms;
@@ -395,7 +397,7 @@ describe('handleWait', () => {
 		const target = info({ agentActivity: 'blocked', agentKind: mode === 'codex-transcript' ? 'codex' : 'claude' });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		const blockedAt = ctx.now() - 1;
 		ctx.agentSignalChangedAt = () => blockedAt;
 		api.mocks.sendInput.mockImplementation((_id, key) => {
@@ -440,10 +442,10 @@ describe('handleWait', () => {
 			const hook = parseHookLine(JSON.stringify({
 				hook: 'Stop', tat_logged_at: sentMs - 100, last_assistant_message: 'previous answer',
 			}));
-			const stop = stopCompletion(hook?.lastAssistantMessage, hook?.loggedAtMs, ctx.now());
+			const stop = stopCompletion(hook?.lastAssistantMessage, hook?.loggedAtMs, ctx.now(), 'claude-stop-hook');
 			target.lastTurnEndedAt = stop.endedAt.toISOString();
 			ctx.api = fakeApi([target], { getLastReply: () => Promise.resolve(stop.reply) });
-			expect(stopCompletion('legacy', undefined, ctx.now()).endedAt.getTime()).toBe(ctx.now());
+			expect(stopCompletion('legacy', undefined, ctx.now(), 'claude-stop-hook').endedAt.getTime()).toBe(ctx.now());
 		};
 		const sent = await handleSend(ctx, { caller: 'parent', id: 'child', text: 'new task' });
 		expect(parse(sent)).toMatchObject({ error: { code: 'not_submitted' } });
@@ -459,13 +461,13 @@ describe('handleWait', () => {
 		const ctx = ctxOver(fakeApi([target]));
 		const start = ctx.now();
 		const params = { id: 'child', since: new Date(start).toISOString(), timeout: '0' };
-		ctx.replyMode = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
+		ctx.replySource = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
 		ctx.agentSignalChangedAt = () => start + 1;
 		target.agentActivityChangedAt = new Date(start + 1).toISOString();
 		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
-		ctx.replyMode = () => 'stop-disabled';
+		ctx.replySource = () => 'stop-disabled';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
-		ctx.replyMode = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
+		ctx.replySource = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
 		target.agentActivity = 'blocked';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
 		ctx.agentSignalChangedAt = () => start;
@@ -483,7 +485,7 @@ describe('handleWait', () => {
 		const target = info({ agentKind: 'codex', agentActivity: 'working', agentActivityChangedAt: '2026-11-26T01:00:01.000Z' });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
-		ctx.replyMode = () => 'codex-transcript';
+		ctx.replySource = () => 'codex-transcript';
 		ctx.agentSignalChangedAt = () => Date.parse(target.agentActivityChangedAt ?? '');
 		const advance = ctx.sleep;
 		let polls = 0;
@@ -730,7 +732,7 @@ describe('handleReply', () => {
 	});
 	it.each(['unsupported', 'stop-disabled'] as const)('suggests read for %s', async mode => {
 		const ctx = ctxOver(fakeApi([info()]));
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		expect(await handleReply(ctx, { id })).toMatch(/reply_unavailable.*read/);
 	});
 	it('rejects invalid dates and excludes equal or older replies', async () => {
@@ -744,17 +746,28 @@ describe('handleReply', () => {
 		const fresh = { ...reply, source: mode, endedAt: '2026-11-26T01:00:00.001Z', truncated: true };
 		const getLastReply = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(reply).mockResolvedValue(fresh);
 		const ctx = ctxOver(fakeApi([info()], { getLastReply }));
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		expect(parse(await handleReply(ctx, { id, since }))).toMatchObject({ ok: true, ...fresh });
 		expect(getLastReply).toHaveBeenCalledTimes(3);
 	});
 	it.each(['claude-stop-hook', 'codex-transcript'] as const)('bounds the first %s completion race and skips retries without since', async mode => {
 		const ctx = ctxOver(fakeApi([info()]));
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		const start = ctx.now();
 		expect(await handleReply(ctx, { id })).toContain('no_reply');
 		expect(ctx.now()).toBe(start);
 		expect(await handleReply(ctx, { id, since })).toContain('no_new_reply');
 		expect(ctx.now() - start).toBe(2000);
 	});
+});
+
+it.each(['grok', 'agy'] as const)('skips Stop grace and rejects reply for hooks-off %s', async agentKind => {
+	const ctx = ctxOver(fakeApi([info({ agentKind, agentActivity: 'idle' })]));
+	const caps = launchCapabilities(agentKind, { ...DEFAULT_SETTINGS, installManagedHooks: false });
+	ctx.replySource = () => caps.reply;
+	ctx.capabilities = () => caps;
+	ctx.agentSignalChangedAt = () => ctx.now();
+	const params = { id: 'child', since: new Date(ctx.now() - 1).toISOString(), timeout: '0' };
+	expect(parse(await handleWait(ctx, params))).toMatchObject({ settled: true, waitedMs: 0 });
+	expect(parse(await handleReply(ctx, params))).toMatchObject({ error: { code: 'reply_unavailable' } });
 });

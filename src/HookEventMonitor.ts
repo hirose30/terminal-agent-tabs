@@ -4,13 +4,13 @@
  * events using cmux-style substring matching.
  */
 
-import { parseAgyHook, type AgyHook } from './AgyAgent';
-import { grokHookEvent } from './GrokAgent';
+import type { HookDetails } from './agents/hooks';
+import { parseAgentHook } from './agents/hooks';
 import * as fs from 'fs';
 import type { NotificationType } from './types';
 import { isOverSizeLimit, planRotation, applyRotationPlan } from './HookLogMaintenance';
 
-export interface HookEvent {
+export interface HookEvent extends HookDetails {
 	silentActivity?: 'osc-idle' | 'osc-working' | 'hook-stop';
 	notificationType: NotificationType;
 	notificationTitle: string;
@@ -28,7 +28,6 @@ export interface HookEvent {
 	/** Epoch milliseconds at relay receipt. Older relays omit this. */
 	loggedAtMs?: number;
 	lastAssistantMessage?: string;
-	agy?: AgyHook;
 }
 
 export type HookEventCallback = (event: HookEvent) => void;
@@ -231,32 +230,9 @@ export function parseHookLine(line: string): HookEvent | null {
 		&& loggedAt >= 0 && Number.isFinite(new Date(loggedAt).getTime()) ? loggedAt : undefined;
 	const tatSessionId =
 		(typeof payload.tat_session_id === 'string' && payload.tat_session_id.trim()) || undefined;
-	if (rawEventType === 'agy') return parseAgyHook(payload, tatSessionId, loggedAtMs);
 	const agentSessionId =
 		(typeof payload.session_id === 'string' && payload.session_id.trim()) || undefined;
-	if (rawEventType === 'grok') return grokHookEvent(payload, { tatSessionId, agentSessionId, loggedAtMs });
-	const rawNotificationType =
-		(typeof payload.notification_type === 'string' && payload.notification_type.trim()) || undefined;
-	const toolName =
-		(typeof payload.tool_name === 'string' && payload.tool_name.trim()) || undefined;
-
-	const { notificationType, notificationTitle, soundKind } =
-		classifyHookEvent(rawEventType, message);
-
-	return {
-		notificationType,
-		notificationTitle,
-		soundKind,
-		message,
-		source,
-		tatSessionId,
-		loggedAtMs,
-		agentSessionId,
-		rawNotificationType,
-		toolName,
-		lastAssistantMessage: rawEventType.toLowerCase() === 'stop' && typeof payload.last_assistant_message === 'string'
-			? payload.last_assistant_message : undefined
-	};
+	return parseAgentHook(payload, { tatSessionId, agentSessionId, loggedAtMs }, rawEventType, message, source);
 }
 
 /**
@@ -284,41 +260,4 @@ export function resolveHookSessionId(
 		if (matched) return matched;
 	}
 	return resolver.fallback();
-}
-
-/**
- * Classify a hook event using substring matching (cmux-style).
- */
-export function classifyHookEvent(eventType: string, message: string): {
-	notificationType: NotificationType;
-	notificationTitle: string;
-	soundKind: 'action' | 'complete' | 'event';
-} {
-	const lower = `${eventType} ${message}`.toLowerCase();
-
-	if (eventType.toLowerCase() === 'notification') {
-		return { notificationType: 'needs_input', notificationTitle: 'Needs Input', soundKind: 'action' };
-	}
-
-	if (eventType.toLowerCase() === 'stop') {
-		return { notificationType: 'task_complete', notificationTitle: 'Turn Complete', soundKind: 'complete' };
-	}
-
-	if (lower.includes('permission') || lower.includes('approve') || lower.includes('approval')) {
-		return { notificationType: 'action_needed', notificationTitle: 'Permission', soundKind: 'action' };
-	}
-
-	if (lower.includes('error') || lower.includes('failed') || lower.includes('exception')) {
-		return { notificationType: 'action_needed', notificationTitle: 'Error', soundKind: 'action' };
-	}
-
-	if (lower.includes('complet') || lower.includes('finish') || lower.includes('done') || lower.includes('success')) {
-		return { notificationType: 'task_complete', notificationTitle: 'Complete', soundKind: 'complete' };
-	}
-
-	if (lower.includes('idle') || lower.includes('wait') || lower.includes('input') || lower.includes('hitl') || lower.includes('humanloop')) {
-		return { notificationType: 'action_needed', notificationTitle: 'Waiting', soundKind: 'action' };
-	}
-
-	return { notificationType: 'agent_event', notificationTitle: 'Agent Event', soundKind: 'event' };
 }

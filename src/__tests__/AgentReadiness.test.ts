@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { nextReadyTime, readyAt, READY_MAX_SETTLE_MS, READY_QUIET_MS } from '../AgentReadiness';
 
 describe('first agent readiness', () => {
-	it.each([['claude', 'osc-idle'], ['codex', 'osc-codex-idle'], ['grok', 'osc-idle'], ['agy', 'screen-ready']] as const)('requires an idle signal and quiet output for %s', (kind, title) => {
+	it.each([['claude', 'osc-idle'], ['codex', 'osc-clear-idle'], ['grok', 'osc-idle'], ['agy', 'screen-ready']] as const)('requires an idle signal and quiet output for %s', (kind, title) => {
 		let time = nextReadyTime(kind, undefined, 'output', 0);
 		expect(readyAt(kind, time, 5000)).toBeNull();
 		time = nextReadyTime(kind, time, title, 5000);
@@ -17,10 +17,10 @@ describe('first agent readiness', () => {
 
 	it('interrupts startup quiet time for a spinner until the next idle title goes quiet', () => {
 		expect(nextReadyTime('claude', undefined, 'osc-working', 1)).toBeUndefined();
-		let time = nextReadyTime('codex', undefined, 'osc-codex-idle', 0);
+		let time = nextReadyTime('codex', undefined, 'osc-clear-idle', 0);
 		time = nextReadyTime('codex', time, 'osc-working', 500);
 		expect(readyAt('codex', time, 3000)).toBeNull();
-		time = nextReadyTime('codex', time, 'osc-codex-idle', 3100);
+		time = nextReadyTime('codex', time, 'osc-clear-idle', 3100);
 		expect(time?.deadline).toBe(3100 + READY_QUIET_MS);
 	});
 
@@ -31,9 +31,9 @@ describe('first agent readiness', () => {
 	});
 
 	it('caps redraws and repeated idle titles at five seconds of uninterrupted idle', () => {
-		let state = nextReadyTime('codex', undefined, 'osc-codex-idle', 100);
+		let state = nextReadyTime('codex', undefined, 'osc-clear-idle', 100);
 		for (let elapsed = 400; elapsed < READY_MAX_SETTLE_MS; elapsed += 400) {
-			state = nextReadyTime('codex', state, elapsed % 800 ? 'output' : 'osc-codex-idle', 100 + elapsed);
+			state = nextReadyTime('codex', state, elapsed % 800 ? 'output' : 'osc-clear-idle', 100 + elapsed);
 		}
 		expect(readyAt('codex', state, 5099)).toBeNull();
 		expect(readyAt('codex', state, 5100)).toBe(new Date(5100).toISOString());

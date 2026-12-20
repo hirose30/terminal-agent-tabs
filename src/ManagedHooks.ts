@@ -1,33 +1,28 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ResolvedAgentKind } from './AgentProfile';
-import { agyHookConfig } from './AgyAgent';
-import { grokHome, grokHookConfig } from './GrokAgent';
-
-type ManagedAgent = 'agy' | 'grok';
+import { agents } from './agents';
 
 // Decide once per launch. Disabling installation also withholds the relay
 // environment from hooks left on disk by a previous launch.
 export function prepareManagedHooks(kind: ResolvedAgentKind, enabled: boolean, home: string, relay: string, log: string) {
-	if (kind !== 'agy' && kind !== 'grok') return { kind, env: {} };
-	if (!enabled) return { kind: 'none' as const, env: {} };
+	if (!agents[kind].hooks?.managed || !enabled) return { kind, env: {} };
 	installManagedHooks(kind, home);
 	return { kind, env: relayEnv(kind, relay, log) };
 }
 
 // Keep the installed commands compatible and prevent nested CLIs of another
 // kind from receiving a usable relay configuration.
-export function relayEnv(kind: ManagedAgent, relay: string, log: string): NodeJS.ProcessEnv {
-	return kind === 'agy'
-		? { TAT_AGY_RELAY: relay, TAT_AGY_EVENTS: log }
-		: { TAT_GROK_RELAY: relay, TAT_GROK_LOG: log };
+export function relayEnv(kind: ResolvedAgentKind, relay: string, log: string): NodeJS.ProcessEnv {
+	const spec = agents[kind].hooks?.managed;
+	return spec ? { [spec.relay]: relay, [spec.log]: log } : {};
 }
 
-export function installManagedHooks(kind: ManagedAgent, home: string): void {
-	const file = kind === 'agy'
-		? path.join(home, '.gemini', 'config', 'hooks.json')
-		: path.join(grokHome(home), 'hooks', 'terminal-agent-tabs.json');
-	const body = JSON.stringify(kind === 'agy' ? agyHookConfig : grokHookConfig, null, 2) + '\n';
+export function installManagedHooks(kind: ResolvedAgentKind, home: string): void {
+	const spec = agents[kind].hooks?.managed;
+	if (!spec) return;
+	const file = spec.file(home);
+	const body = JSON.stringify(spec.config, null, 2) + '\n';
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	if (!fs.existsSync(file)) {
 		fs.writeFileSync(file, body, { flag: 'wx', mode: 0o600 });
@@ -41,15 +36,15 @@ export function installManagedHooks(kind: ManagedAgent, home: string): void {
 	if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw new Error('Invalid hooks file');
 
 	let updated = body;
-	if (kind === 'grok') {
-		if (hooks._managedBy !== grokHookConfig._managedBy) throw new Error('Unmanaged Grok hook file');
+	if ('owner' in spec.ownership) {
+		if (hooks._managedBy !== spec.ownership.owner) throw new Error(spec.ownership.conflict);
 	} else {
 		// agy shares one object with user hooks. Preserve their JSON verbatim.
 		const name = 'terminal-agent-tabs';
 		if (name in hooks) {
 			const existing = hooks[name] as Record<string, unknown>;
-			const spec = agyHookConfig[name];
-			if (Object.keys(spec).every(event => JSON.stringify(existing?.[event]) === JSON.stringify(spec[event]))
+			const entries = spec.ownership.shared;
+			if (Object.keys(entries).every(event => JSON.stringify(existing?.[event]) === JSON.stringify(entries[event]))
 				&& existing.enabled !== false) return;
 			throw new Error('Existing hook name in use');
 		}

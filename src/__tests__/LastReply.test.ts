@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { makeReply, parseCodexReply } from '../LastReply';
-import { findRollout, readCodexReply } from '../CodexReply';
+import { parseCodexReply } from '../agents/CodexMessage';
+import { makeReply } from '../LastReply';
+import { findRollout, readCodexReply } from '../agents/CodexReply';
 import { parseHookLine } from '../HookEventMonitor';
 
 const timestamp = '2026-12-01T00:00:00.123Z';

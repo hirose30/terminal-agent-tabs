@@ -34,7 +34,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		supportsResume: true,
 		launchCwd: '/Users/me/project',
 		resumeKey: 'resume-key',
-		codexSessionId: 'codex-id',
+		agentSessionId: 'codex-id',
 		tabLaunchConfig: { cliId: 'claude', additionalArgs: [] },
 		lastOutputLine: 'last line',
 		debugLogPath: '/tmp/debug.log',
@@ -54,7 +54,7 @@ function makeContext(overrides: Partial<CreateSessionContext> = {}): CreateSessi
 		],
 		isAbsolutePath: (p) => p.startsWith('/'),
 		directoryExists: (p) => ['/vault', '/work/repo'].includes(p),
-		claudeTranscriptExists: (_cwd, id) => id === 'known-conversation',
+		conversationExists: (_cwd, id) => id === 'known-conversation',
 		...overrides
 	};
 }
@@ -542,7 +542,7 @@ describe('profile-specific resume validation', () => {
 				{ id: 'claude-priv', name: 'Private', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true },
 				{ id: 'claude-sg', name: 'SG', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true }
 			],
-			claudeTranscriptExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
+			conversationExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
 		});
 		expect(resolveCreateSessionOptions({ cliId: 'claude-priv', startMode: 'resume', resumeId: 'private-id' }, ctx).resumeKey)
 			.toBe('private-id');
@@ -577,7 +577,7 @@ it('validates Grok resume against the selected workspace and forwards the assign
 	const resumeId = '11111111-2222-3333-4444-555555555555';
 	const ctx = makeContext({
 		profiles: [{ id: 'grok', name: 'Grok', agentKind: 'grok', resumeStrategy: 'assign-id', supportsResume: true }],
-		claudeTranscriptExists: (cwd, id, cliId) => cwd === '/work/repo' && id === resumeId && cliId === 'grok'
+		conversationExists: (cwd, id, cliId) => cwd === '/work/repo' && id === resumeId && cliId === 'grok'
 	});
 	const opts = { cliId: 'grok', startMode: 'resume', cwd: '/work/repo' } as const;
 	expect(resolveCreateSessionOptions({ ...opts, resumeId }, ctx).resumeKey).toBe(resumeId);

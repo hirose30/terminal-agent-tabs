@@ -1,5 +1,7 @@
+import { conversationSearchDir } from './agents/resume';
+import { agents, agentLabels } from './agents';
 import * as os from 'os';
-import { conversationSearchDir, resolveAgentKind, shouldShowResumeWarning, supportsConfigDir } from './AgentProfile';
+import { resolveAgentKind, shouldShowResumeWarning, supportsConfigDir } from './AgentProfile';
 import type { AgentKind } from './types';
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
@@ -137,7 +139,6 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}));
 
-			const agentLabels = { claude: 'Claude', codex: 'Codex', none: 'None', grok: 'Grok', agy: 'agy' };
 			const agentSetting = new Setting(containerEl)
 				.setName('Agent kind')
 				.addDropdown((dropdown) => dropdown
@@ -164,7 +165,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 				const configSetting = new Setting(configDirContainer)
 					.setName('Configuration directory')
 					.addText((text) => text
-						.setPlaceholder(kind === 'claude' ? '~/.claude' : '~/.codex')
+						.setPlaceholder('~/' + agents[kind].config?.directory)
 						.setValue(profile.configDir ?? '')
 						.onChange(async (value) => {
 							profile.configDir = value.trim() || undefined;
@@ -204,7 +205,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 
 			const resumeWarning = containerEl.createDiv({
 				cls: 'tat-resume-warning',
-				text: 'Resume only passes the resume args, so it cannot return to a specific conversation. If this command runs Claude Code or Codex, choose that agent kind.'
+				text: agents.none.warning
 			});
 			renderAgentSettings();
 
@@ -378,7 +379,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Install managed hooks')
-			.setDesc('Write ~/.grok/hooks/terminal-agent-tabs.json on Grok launch and add the terminal-agent-tabs entry to ~/.gemini/config/hooks.json on agy launch. The hook command runs only inside TAT tabs. Turn off to leave files untouched and disable tracking in new Grok and agy tabs.')
+			.setDesc('Write ~/.grok/hooks/terminal-agent-tabs.json on Grok launch and add the terminal-agent-tabs entry to ~/.gemini/config/hooks.json on agy launch. The hook command runs only inside TAT tabs. Turn off to leave files untouched. New Grok and agy tabs use titles and screens for activity, without replies, completion alerts or new conversation ID capture.')
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.installManagedHooks)
 				.onChange(async value => {
