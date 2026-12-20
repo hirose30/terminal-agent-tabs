@@ -1163,3 +1163,35 @@ it('keeps an approval eligible when a stale Claude question hook is rejected', (
 	expect(alert).toHaveBeenCalledOnce();
 	monitor.destroy();
 });
+
+it.each([
+	{ question: 'Which operation should run?', option: 'No' },
+	{ question: '    Notes.md    ', option: 'Skip' },
+	{ question: undefined, option: 'Skip' }
+])('guards option lines for "$question" without hiding a later Notes.md approval', ({ question, option }) => {
+	const { manager, notify, notifyTerminal } = tab();
+	const monitor = manager['plugin'].outputMonitor;
+	const actions: string[] = [];
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		if (event.kind === 'action_needed') actions.push(event.message);
+	});
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tool_input: question ? { questions: [{ question, options: [{ label: 'Approve' }, { label: option }] }] } : undefined,
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	const draw = (text: string) => {
+		monitor.feed('tab', text, { profile: 'claude', hooks: true });
+		vi.advanceTimersByTime(3000);
+	};
+	draw('❯ 1. Approve\n  2. ' + option);
+	expect(notifyTerminal).toHaveBeenCalledExactlyOnceWith('tab', 'action_needed', 'Question asked');
+	expect(actions).toEqual([]);
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	const approval = 'Do you want to create Notes.md?';
+	draw(approval);
+	draw(approval);
+	expect(actions).toEqual([approval]);
+	monitor.destroy();
+});

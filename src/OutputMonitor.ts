@@ -63,7 +63,7 @@ export class OutputMonitor {
 		getVisibleText?: () => string;
 	}> = new Map();
 
-	private readonly questions = new Map<string, string[][]>();
+	private readonly questions = new Map<string, string[]>();
 	private listeners: Set<OutputEventCallback> = new Set();
 	private maxLastLines = 5;
 
@@ -153,12 +153,12 @@ export class OutputMonitor {
 	}
 
 	/** The hook can arrive before the first terminal output or after the dialog was drawn. */
-	rememberQuestions(sessionId: string, groups: string[][]): void {
+	rememberQuestions(sessionId: string, texts: string[]): void {
 		const previous = this.questions.get(sessionId) ?? [];
-		this.questions.set(sessionId, previous.concat(groups).slice(-8));
+		this.questions.set(sessionId, previous.concat(texts).slice(-8));
 	}
 
-	/** Fall back to clearing buffered lines for hooks with no question text. */
+	/** Discard buffered option lines before the next delayed action sample. */
 	retireQuestion(sessionId: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
 		if (!buf) return;
@@ -208,7 +208,7 @@ export class OutputMonitor {
 		const questions = this.questions.get(sessionId);
 		if (questions) {
 			input.recentActions = buf.lastLines.filter(line =>
-				!questions.some(group => group.some(text => line.includes(text)))).join('\n');
+				!questions.some(text => line.includes(text))).join('\n');
 		}
 		const rule = matchRule(agent.screens, input, buf.hooks);
 		const outcome = rule?.outcome;

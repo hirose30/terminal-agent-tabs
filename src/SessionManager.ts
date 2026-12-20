@@ -834,8 +834,8 @@ export class SessionManager {
 		dispatchHook(event, session, os.homedir(), notify, (activity, reply) => {
 			const wasBlocked = session?.agentActivity === 'blocked';
 			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
-				// Older payloads without text can only be guarded while the dialog is open.
-				question: event.toolName === 'AskUserQuestion' && !event.questionTexts?.length,
+				// Option lines can look like approvals even when the prompt itself is known.
+				question: event.toolName === 'AskUserQuestion',
 				onBlocked: () => {
 					if (event.questionTexts?.length) this.plugin.outputMonitor.rememberQuestions(id, event.questionTexts);
 				},

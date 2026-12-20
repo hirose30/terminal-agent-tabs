@@ -116,22 +116,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function questionTexts(input: unknown): string[][] {
+function questionTexts(input: unknown): string[] {
 	if (!isRecord(input) || !Array.isArray(input.questions)) return [];
-	const groups: string[][] = [];
+	const texts: string[] = [];
 	for (const item of input.questions) {
-		if (!isRecord(item)) continue;
-		const values: unknown[] = [item.question, item.header];
-		if (Array.isArray(item.options)) {
-			for (const option of item.options) {
-				if (isRecord(option)) values.push(option.label, option.description);
-			}
-		}
-		const texts = values.filter((value): value is string => typeof value === 'string')
-			.map(value => value.trim()).filter(Boolean);
-		if (texts.length) groups.push(texts);
+		if (!isRecord(item) || typeof item.question !== 'string') continue;
+		// Short fragments and option labels can also occur in unrelated approvals.
+		const question = item.question.trim();
+		if ([...question].length >= 12) texts.push(question);
 	}
-	return groups;
+	return texts;
 }
 
 export function parseClaude(payload: Record<string, unknown>, common: Partial<HookEvent>, rawEventType: string, message: string, source: string): HookEvent {

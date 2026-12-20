@@ -461,18 +461,18 @@ describe('OutputMonitor', () => {
 			monitor.feed(id, line, { profile: 'generic' });
 			vi.advanceTimersByTime(3000);
 		};
-		monitor.rememberQuestions('a', [['Old'], ['Color', 'Red', 'Use Blue']]);
-		monitor.rememberQuestions('a', Array.from({ length: 7 }, (_, i) => ['Item ' + i]));
-		draw('a', 'Approve Color\nReject Red\nAllow Use Blue?\nDo you want to select Item 6?');
+		monitor.rememberQuestions('a', ['Approve old changes?', 'Approve new changes?']);
+		monitor.rememberQuestions('a', Array.from({ length: 7 }, (_, i) => 'Do you want to select Item ' + i + '?'));
+		draw('a', '· Approve new changes? → Yes\nDo you want to select Item 6?');
 		expect(events).not.toHaveBeenCalled();
-		draw('b', 'Approve Color');
+		draw('b', 'Approve new changes?');
 		expect(events).toHaveBeenCalledWith('b', expect.objectContaining({ kind: 'action_needed' }));
-		draw('a', 'Color task completed');
+		draw('a', 'Approve new changes? task completed');
 		expect(events).toHaveBeenCalledWith('a', expect.objectContaining({ kind: 'task_complete' }));
-		draw('a', 'Approve Old');
+		draw('a', 'Approve old changes?');
 		expect(events).toHaveBeenCalledWith('a', expect.objectContaining({ kind: 'action_needed' }));
 		monitor.removeSession('a');
-		draw('a', 'Approve Color');
+		draw('a', 'Approve new changes?');
 		expect(events).toHaveBeenCalledTimes(4);
 	});
 
