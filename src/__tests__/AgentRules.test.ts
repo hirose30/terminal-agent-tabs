@@ -67,7 +67,7 @@ describe('rendered state', () => {
 				vi.advanceTimersByTime(50);
 			}
 		}
-		expect(session.agentActivity).toBe('working');
+		expect(session.agentActivity).toBe('idle');
 		vi.advanceTimersByTime(250);
 		expect(events).toEqual(['idle','working','blocked','working','idle']);
 		expect(session.lastTurnEndedAt).toBeUndefined();
@@ -151,10 +151,10 @@ it('checks for agy Stop on the returning composer instead of waiting for the nex
 		draw(screens['agy-idle']);
 		vi.advanceTimersByTime(160);
 		await poll;
-		vi.advanceTimersByTime(89);
-		expect(session.agentActivity).toBe('working');
-		vi.advanceTimersByTime(1);
 		expect(session.agentActivity).toBe('idle');
+		expect(session.settlement?.settled(1010, Date.now())).toBe(false);
+		vi.advanceTimersByTime(90);
+		expect(session.settlement?.settled(1010, Date.now())).toBe(true);
 		expect(session.lastTurnEndedAt?.getTime()).toBe(1010);
 		await hooks.poll();
 		expect(onHook).toHaveBeenCalledOnce();

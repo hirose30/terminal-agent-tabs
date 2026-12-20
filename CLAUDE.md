@@ -21,7 +21,7 @@ src/
 ├── SessionManager.ts    # Session lifecycle & PTY management
 ├── agents/              # Claude, Codex, Grok, agy and none definitions, rules and strategies
 ├── ActivitySignals.ts   # Source priority and activity transitions
-├── TurnSettlement.ts    # Bounded quiet period for rendered output
+├── TurnSettlement.ts    # Rendered screen timing for wait since=
 ├── AgentProfile.ts      # Agent kind, resume strategy, and conversation paths
 ├── SessionSidebarView.ts # Sidebar with sessions & notifications
 ├── NotificationStore.ts # In-memory notification state
@@ -73,7 +73,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 |------|--------------|
 | `agents/rules.ts` | `AgentRules.test.ts` covers precedence, captured screens, hooks-off replay, prompt sampling and notification delay. |
 | `agents/hooks.ts`, `agents/resume.ts` | `AgentLaunch.test.ts` covers launch flags, environment isolation, hook routing, resume arguments and capture overrides. |
-| `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers title and Stop ordering, transcript notifications, interrupts, redraw caps, newer prompts, duplicate records and teardown. |
+| `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers immediate title and Stop transitions, interrupts, redraw caps, newer prompts, duplicate records and teardown. |
 | `agents/AgyAgent.ts` | `AgyAgent.test.ts` covers hook installation and relay isolation, Stop reasons, approval and interruption screens, per-tab UUID persistence and 300-line `agy-transcript` replies. Public API and CLI tests cover required agy `resumeId`, readiness and submission. |
 | `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind including Grok and agy executables, paths, IDs and wrappers, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
@@ -81,7 +81,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `OscParser.ts` | OSC sequence parsing, split-chunk buffering, reset, per-agent title activity |
 | `TerminalKeys.ts` | `TerminalKeys.test.ts` covers shortcut bytes, settings, platform, modifiers, IME and event phases |
 | `AgentReadiness.ts` | First idle title, output quiet period, redraw cap, startup spinners, blocked and Stop signals and unsupported kinds |
-| `CliCommands.ts` | Startup waits, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
+| `CliCommands.ts` | Startup waits, bounded screen quiet for `wait since=`, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
 | `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths. ManagedHooks and SettingsMigration tests cover the default-on switch, disabled launches and existing files. |
@@ -133,7 +133,8 @@ python3 scripts/agent-check.py --vault <test-vault> --profile <cliId> --root <te
 The real end is the last screen change through the input box, confirmed by
 three seconds of quiet with `line 300` visible. The check ignores up to two
 non-empty footer rows below the input box so usage and shortcut refreshes
-do not move the end. Without a matching prompt below `line 300` near the bottom,
+do not move the end. If these rows show cancel, interrupt, running stop hooks
+or an approval, or if no prompt matches below `line 300` near the bottom,
 it compares the entire screen. C3 still requires the first settled wait at or after the end.
 
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted

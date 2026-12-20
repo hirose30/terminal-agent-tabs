@@ -90,14 +90,15 @@ export interface Session {
 	settlement?: import('./TurnSettlement').TurnSettlement;
 	startupScreen?: string;
 	titleState?: AgentActivityState;
-	/** Enter is tentative until a working signal confirms the turn. */
-	pendingEnterAt?: number;
+	/** Includes repeated spinner frames even when the sidebar state stays the same. */
+	observedAt?: number;
+	seenStops?: Set<number>;
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
 	/** Excludes local input and generated headers, which can also change activity. */
 	agentSignalChangedAtMs?: number;
-	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
+	/** When the agent last reported the end of a turn (Stop or rollout completion), even without a state change. */
 	lastTurnEndedAt?: Date | null;
 	conversation?: {
 		id?: string;

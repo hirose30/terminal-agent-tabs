@@ -44,6 +44,12 @@ class EndMeasurement(unittest.TestCase):
                 frame = "line 300\nWorked for 7s · done\n" + layout
                 self.assertEqual(self.replay(frame, frame.replace("10%", "11%")), (1, "PASS"))
 
+    def test_activity_footer_delays_end(self):
+        frame = "line 300\n────\n>\n────\n"
+        for control in ["esc to cancel", "Esc to interrupt", "Ctrl+c:cancel", "Running 5 stop hooks…", "Approve?"]:
+            with self.subTest(control=control):
+                self.assertEqual(self.replay(frame + control, frame + "? for shortcuts"), (2, "FAIL"))
+
     def test_old_prompt_above_answer_does_not_mask_output(self):
         partial = "❯ print 300 lines\nline 299"
         self.assertEqual(self.replay(partial, partial + "\nline 300"), (2, "FAIL"))

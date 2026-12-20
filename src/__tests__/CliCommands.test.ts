@@ -1,3 +1,4 @@
+import { agents } from '../agents';
 import { schedule } from '../Timer';
 import { OutputMonitor } from '../OutputMonitor';
 import { TurnSettlement } from '../TurnSettlement';
@@ -73,9 +74,15 @@ function fakeApi(sessions: PublicSessionInfo[] = [], overrides: Partial<Record<k
 
 function ctxOver(api: TerminalAgentTabsApi, start = Date.parse('2026-11-26T01:00:00.000Z')): CliContext & { clock: { t: number } } {
 	const clock = { t: start };
+	const screens = new Map<string, TurnSettlement>();
+	for (const session of api.listSessions()) {
+		const timing = agents[session.agentKind].settle;
+		if (timing) screens.set(session.sessionId, new TurnSettlement(timing));
+	}
 	return {
 		api,
 		clock,
+		settlement: id => screens.get(id),
 		agentSignalChangedAt: () => undefined,
 		replySource: () => 'claude-stop-hook',
 		now: () => clock.t,
@@ -233,9 +240,9 @@ describe('handleSend', () => {
 			target.agentActivityChangedAt = new Date(ctx.clock.t).toISOString();
 		};
 		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '1000' }))).toEqual({
-			ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 2 * WAIT_POLL_MS,
+			ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 3 * WAIT_POLL_MS,
 		});
-		expect(polls).toBe(2);
+		expect(polls).toBe(3);
 	});
 
 	it.each(['claude', 'grok', 'agy'] as const)('sends the unescaped text to %s with Enter and returns sentAt', async agentKind => {
@@ -469,6 +476,7 @@ describe('handleWait', () => {
 		ctx.agentSignalChangedAt = () => start + 1;
 		target.agentActivityChangedAt = new Date(start + 1).toISOString();
 		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+		ctx.clock.t = start + 501;
 		ctx.replySource = () => 'stop-disabled';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
 		ctx.replySource = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
@@ -480,9 +488,9 @@ describe('handleWait', () => {
 		const advance = ctx.sleep;
 		ctx.sleep = async ms => {
 			await advance(ms);
-			if (ctx.now() - start >= 1068) target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
+			if (!target.lastTurnEndedAt && ctx.now() - start >= 1068) target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
 		};
-		expect(parse(await handleWait(ctx, { ...params, timeout: '2000' }))).toMatchObject({ settled: true, waitedMs: 1250 });
+		expect(parse(await handleWait(ctx, { ...params, timeout: '2000' }))).toMatchObject({ settled: true, waitedMs: agentKind === 'grok' ? 1250 : 1000 });
 	});
 
 	it('settles once the agent changes state after since', async () => {
@@ -497,12 +505,12 @@ describe('handleWait', () => {
 			polls++;
 			if (polls === 3) {
 				target.agentActivity = 'idle';
-				target.agentActivityChangedAt = '2026-11-26T01:00:05.000Z';
+				target.agentActivityChangedAt = new Date(ctx.now() + ms).toISOString();
 			}
 			return advance(ms);
 		};
 		const out = parse(await handleWait(ctx, { id: 'child', since: '2026-11-26T01:00:00.000Z' }));
-		expect(out).toEqual({ ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 3 * WAIT_POLL_MS });
+		expect(out).toEqual({ ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 4 * WAIT_POLL_MS });
 	});
 
 	it('returns settled:false at the timeout', async () => {
@@ -770,8 +778,11 @@ it.each(['grok', 'agy'] as const)('skips Stop grace and rejects reply for hooks-
 	const caps = launchCapabilities(agentKind, { ...DEFAULT_SETTINGS, installManagedHooks: false });
 	ctx.replySource = () => caps.reply;
 	ctx.capabilities = () => caps;
-	ctx.agentSignalChangedAt = () => ctx.now();
+	const idle = ctx.now();
+	ctx.agentSignalChangedAt = () => idle;
 	const params = { id: 'child', since: new Date(ctx.now() - 1).toISOString(), timeout: '0' };
+	expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+	ctx.clock.t += agents[agentKind].settle!.settleMs;
 	expect(parse(await handleWait(ctx, params))).toMatchObject({ settled: true, waitedMs: 0 });
 	expect(parse(await handleReply(ctx, params))).toMatchObject({ error: { code: 'reply_unavailable' } });
 });
@@ -800,6 +811,7 @@ it('confirms and settles a hooks-off agy turn entirely between samples', async (
 		vi.advanceTimersByTime(250);
 		const ctx = ctxOver(fakeApi([target]), Date.now());
 		ctx.now = Date.now;
+		ctx.settlement = () => session.settlement;
 		ctx.sleep = ms => { vi.advanceTimersByTime(ms); return Promise.resolve(); };
 		ctx.replySource = () => caps.reply;
 		ctx.agentSignalChangedAt = () => session.agentSignalChangedAtMs;
@@ -812,6 +824,38 @@ it('confirms and settles a hooks-off agy turn entirely between samples', async (
 			.toMatchObject({ settled: true, agentActivity: 'idle' });
 	} finally {
 		monitor.destroy();
+		vi.useRealTimers();
+	}
+});
+
+it.each(['claude', 'grok', 'agy', 'codex'] as const)('uses the %s screen across zero-timeout wait probes', async agentKind => {
+	vi.useFakeTimers();
+	try {
+		const end = Date.now();
+		const target = info({ agentKind, lastTurnEndedAt: new Date(end).toISOString() });
+		const ctx = ctxOver(fakeApi([target]), end);
+		ctx.now = Date.now;
+		const params = { id: 'child', timeout: '0', since: new Date(end - 1).toISOString() };
+		const probe = async () => parse(await handleWait(ctx, params)).settled;
+		const { settleMs, maxSettleMs } = agents[agentKind].settle!;
+		expect(parse(await handleWait(ctx, { id: 'child', timeout: '0' })).settled).toBe(true);
+		expect(await probe()).toBe(false);
+		vi.advanceTimersByTime(settleMs - 1);
+		ctx.settlement('child')!.render('answer');
+		vi.advanceTimersByTime(settleMs - 1);
+		expect(await probe()).toBe(false);
+		target.title = 'New summary';
+		ctx.settlement('child')!.render('answer');
+		vi.advanceTimersByTime(1);
+		expect(await probe()).toBe(true);
+		vi.setSystemTime(end + maxSettleMs - 1);
+		ctx.settlement('child')!.render('redraw');
+		expect(await probe()).toBe(false);
+		vi.advanceTimersByTime(1);
+		expect(await probe()).toBe(true);
+		target.agentActivity = 'working';
+		expect(await probe()).toBe(false);
+	} finally {
 		vi.useRealTimers();
 	}
 });

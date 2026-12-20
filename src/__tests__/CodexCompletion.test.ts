@@ -1,8 +1,7 @@
-import { TurnSettlement } from '../TurnSettlement';
 import { appendFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CodexCompletion } from '../agents/CodexCompletion';
 
 function line(ms: number, turnId?: string) {
@@ -69,25 +68,35 @@ describe('Codex completion notifications', () => {
 		monitor.title(false, 1300);
 		expect(await monitor.poll(undefined, 5000)).toEqual([]);
 		appendFileSync(file, line(1300));
-		expect(await monitor.poll(file, 5100)).toEqual([]);
+		expect(await monitor.poll(file, 5100)).toEqual([{ endedAt: 1300 }]);
 		monitor.title(true, 5200);
 		appendFileSync(file, line(5500));
 		expect(await monitor.poll(file, 5600)).toEqual([{ message: 'reply 5500', endedAt: 5500 }]);
 	});
 
+	it('alerts for late A but not interrupted B in the same poll', async () => {
+		monitor.title(true, 1100);
+		monitor.title(false, 1300);
+		monitor.title(true, 1500);
+		monitor.input('\x1b');
+		monitor.title(false, 1800);
+		appendFileSync(file, line(1200, 'A') + line(1750, 'B'));
+		expect(await monitor.poll(file, 2000)).toEqual([{ message: 'reply 1200', endedAt: 1200 }, { endedAt: 1750 }]);
+	});
+
+	it('keeps an interruption local when C starts before the rollout is read', async () => {
+		monitor.title(true, 1500);
+		monitor.input('\x1b');
+		monitor.title(false, 1800);
+		monitor.title(true, 2000);
+		appendFileSync(file, line(1750) + line(1200) + line(2200));
+		expect(await monitor.poll(file, 2300)).toEqual([
+			{ endedAt: 1750 }, { message: 'reply 1200', endedAt: 1200 }, { message: 'reply 2200', endedAt: 2200 }
+		]);
+	});
+
 	it('alerts for both distinct turns in a single rollout poll', async () => {
-		vi.useFakeTimers();
-		try {
-			appendFileSync(file, line(1200) + line(1200) + line(1500));
-			const settlement = new TurnSettlement({ settleMs: 200, maxSettleMs: 1500 });
-			const alerts: string[] = [];
-			for (const { message, endedAt } of await monitor.poll(file, 1600)) {
-				settlement.notify(() => alerts.push(message), false, endedAt);
-			}
-			vi.advanceTimersByTime(200);
-			expect(alerts).toEqual(['reply 1200', 'reply 1500']);
-		} finally {
-			vi.useRealTimers();
-		}
+		appendFileSync(file, line(1200) + line(1200) + line(1500));
+		expect((await monitor.poll(file, 1600)).map(row => row.message)).toEqual(['reply 1200', 'reply 1500']);
 	});
 });

@@ -83,7 +83,9 @@ export function handleAgyHook(
 ): boolean {
 	const state = session.conversation;
 	if (!state || session.status !== 'running' || loggedAtMs < session.createdAt.getTime()) return false;
-	if (session.lastTurnEndedAt && loggedAtMs < session.lastTurnEndedAt.getTime()) return false;
+	const late = session.lastTurnEndedAt && loggedAtMs < session.lastTurnEndedAt.getTime();
+	if (late && hook.event !== 'Stop') return false;
+	if (late && state.id && state.id !== hook.id) return hook.complete;
 	if (state.id !== hook.id) {
 		state.id = hook.id;
 		state.onCaptured(hook.id);
@@ -95,7 +97,7 @@ export function handleAgyHook(
 		if (!session.agentActivityChangedAt || loggedAtMs >= session.agentActivityChangedAt.getTime()) update('hook-working');
 	}
 	if (hook.event !== 'Stop') return false;
-	if (hook.complete) state.reply = readAgyReply(home, hook, new Date(loggedAtMs), state.firstStep);
+	if (hook.complete && (!late || !state.reply)) state.reply = readAgyReply(home, hook, new Date(loggedAtMs), state.firstStep);
 	update('hook-stop');
 	return hook.complete;
 }

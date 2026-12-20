@@ -1,7 +1,7 @@
 """Black-box Terminal Agent Tabs checks. Use only with a dedicated test vault.
 
 Measure the real end from the last change through the input box. Ignore up to
-two non-empty footer rows below it (usage and shortcuts). Without a matching
+two non-empty footer rows below it unless they contain activity controls. Without a matching
 prompt below line 300 near the bottom, compare the entire screen.
 """
 
@@ -85,6 +85,10 @@ def turn_content(screen):
             end = i + 1
             if end < len(lines) and re.fullmatch(r"\s*─{3,}\s*", lines[end]):
                 end += 1
+            footer = "\n".join(lines[end:])
+            if approval_prompt(footer) or re.search(
+                    r"esc to (?:interrupt|cancel)|ctrl\+c:\s*cancel|running (?:\d+ )?stop hooks?|\[stop\]", footer, re.I):
+                return screen
             if (sum(bool(line.strip()) for line in lines[end:]) <= 2
                     and any(line.strip() == EXPECTED[-1] for line in lines[:i])):
                 return "\n".join(lines[:end])

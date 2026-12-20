@@ -74,13 +74,10 @@ export function routeHook(event: HookEvent, session: Session | undefined, home: 
 }
 
 export function dispatchHook(event: HookEvent, session: Session | undefined, home: string, notify: () => void,
-	update: (event: AgentActivityEvent, reply?: string, completion?: () => void) => void): void {
-	const completion = event.notificationType === 'task_complete' && !notificationOnly(session);
-	const at = event.loggedAtMs;
-	if (completion && at !== undefined && session?.settlement?.seen(at)) return;
-	if (session?.startupScreen && completion) return;
-	// Deliver the alert with the Stop it belongs to, even for a retired turn.
-	if (completion && session?.settlement) {
-		routeHook(event, session, home, (activity, reply) => update(activity, reply, notify));
-	} else if (routeHook(event, session, home, update)) notify();
+	update: (event: AgentActivityEvent, reply?: string) => void): void {
+	const at = event.notificationType === 'task_complete' && !notificationOnly(session) ? event.loggedAtMs : undefined;
+	if (at !== undefined && session?.seenStops?.has(at)) return;
+	if (!routeHook(event, session, home, update)) return;
+	if (session && at !== undefined) (session.seenStops ??= new Set()).add(at);
+	notify();
 }

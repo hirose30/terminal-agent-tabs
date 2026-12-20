@@ -35,7 +35,7 @@ export interface RuntimeHost {
 	debug: (message: string, error?: unknown) => void;
 	save: () => void;
 	changed: () => void;
-	complete: (session: Session, message: string, endedAt: number) => void;
+	complete: (session: Session, message: string | undefined, endedAt: number) => void;
 }
 
 export interface AgentRuntime {

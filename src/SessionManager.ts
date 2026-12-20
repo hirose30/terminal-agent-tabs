@@ -71,9 +71,8 @@ export class SessionManager {
 				save: () => this.plugin.app.workspace.requestSaveLayout(),
 				changed: () => this.notifyChange(),
 				complete: (session, message, endedAt) => {
-					const notify = () => this.plugin.notifyTerminal(session.sessionId, 'task_complete', message);
-					if (session.settlement) session.settlement.notify(notify, session.agentActivity === 'working', endedAt);
-					else notify();
+					this.updateSessionActivity(session.sessionId, 'hook-stop', { loggedAtMs: endedAt });
+					if (message !== undefined) this.plugin.notifyTerminal(session.sessionId, 'task_complete', message);
 				}
 			});
 			this.runtimes.set(agent, runtime);
@@ -286,7 +285,6 @@ export class SessionManager {
 
 	private dropSession(sessionId: string): void {
 		const session = this.sessions.get(sessionId);
-		session?.settlement?.close();
 		session?.runtime?.drop(sessionId);
 		this.sessions.delete(sessionId);
 		if (this.lastActiveSessionId === sessionId) {
@@ -624,7 +622,6 @@ export class SessionManager {
 			childProcess.stdin.on('close', () => {
 				if (session.status === 'running') {
 					session.status = 'exited';
-					session.settlement?.close();
 					if (session.readiness !== undefined && session.readiness.deadline > Date.now()) session.readiness = undefined;
 					// This path keeps the session in the map (no dropSession),
 					// so a stale working/blocked would otherwise survive exit.
@@ -639,7 +636,6 @@ export class SessionManager {
 
 	async terminateSession(sessionId: string): Promise<void> {
 		const session = this.sessions.get(sessionId);
-		session?.settlement?.close();
 		if (!session?.process) {
 			this.dropSession(sessionId);
 			return;
@@ -786,8 +782,9 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
-				if (!session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
-					session.pendingEnterAt = Date.now();
+				// A hooks-off working frame can supersede the pre-submit idle title.
+				if (!session.capabilities?.hooks && session.titleState === 'idle' && !session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
+					session.titleState = undefined;
 				}
 				session.runtime?.input(session, data);
 			} catch {
@@ -805,8 +802,8 @@ export class SessionManager {
 	}
 
 	applyHook(id: string, event: HookEvent, notify: () => void): void {
-		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply, completion) =>
-			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true, notify: completion }));
+		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply) =>
+			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true }));
 	}
 
 	getReplyMode(sessionId: string): ReplyMode {

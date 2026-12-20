@@ -1,3 +1,5 @@
+import type { CodexRuntime } from '../agents/CodexRuntime';
+import { screenActivity } from '../ActivitySignals';
 import { prepareManagedHooks } from '../ManagedHooks';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SessionManager } from '../SessionManager';
@@ -18,22 +20,23 @@ function tab(agentKind: Session['agentKind'] = 'claude', hooks = true) {
 		capabilities: launchCapabilities(agentKind, DEFAULT_SETTINGS, hooks),
 		settlement: new TurnSettlement(agents[agentKind].settle!)
 	} as unknown as Session;
+	const notifyTerminal = vi.fn();
 	const manager = Object.assign(Object.create(SessionManager.prototype), {
-		pluginDir: '/missing-tat-plugin', changeListeners: new Set(), sessions: new Map([['tab', session]]),
+		runtimes: new Map(), pluginDir: '/missing-tat-plugin', changeListeners: new Set(), sessions: new Map([['tab', session]]),
 		plugin: { settings: DEFAULT_SETTINGS, app: { vault: { getName: () => 'test' } },
-			getEffectiveHookEventsFilePath: () => '/log', notifyTerminal: vi.fn() }
+			getEffectiveHookEventsFilePath: () => '/log', notifyTerminal }
 	}) as SessionManager;
 	const notify = vi.fn();
 	const stop = (loggedAtMs: number, tatSessionId = 'tab') => manager.applyHook('tab', {
 		notificationType: 'task_complete', source: 'stop', lastAssistantMessage: 'answer', loggedAtMs, tatSessionId
 	} as HookEvent, notify);
-	return { session, manager, notify, stop };
+	return { session, manager, notify, notifyTerminal, stop };
 }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1000); });
 afterEach(() => { vi.useRealTimers(); });
 
-it.each(['\x1b\r','\r','/status\r'])('keeps pending idle and Stop through %j', input => {
+it.each(['\x1b\r','\r','/status\r'])('keeps idle and Stop through %j', input => {
 	const { manager, session, stop, notify } = tab();
 	manager.updateSessionActivity('tab', 'osc-idle');
 	stop(990);
@@ -56,7 +59,7 @@ it('restores readiness after startup Enter with an unchanged observed idle title
 	expect(session.readiness?.deadline).toBe(2000);
 });
 
-it('commits A before starting B during settlement', () => {
+it('commits A before starting B during the quiet period', () => {
 	const { manager, session, stop, notify } = tab();
 	manager.updateSessionActivity('tab', 'osc-idle');
 	stop(990);
@@ -100,6 +103,7 @@ it('settles Claude after 250 ms despite cosmetic footer updates', () => {
 	session.settlement?.render(frame + '11%\n  ⏵⏵ auto mode on');
 	vi.advanceTimersByTime(70);
 	expect(session.agentActivity).toBe('idle');
+	expect(session.settlement?.settled(1000, Date.now())).toBe(true);
 	expect(agents.claude.settle?.maxSettleMs).toBe(1500);
 });
 
@@ -130,7 +134,7 @@ it('protects an accepted submission even when the spinner never went idle', () =
 	expect(notify).toHaveBeenCalledOnce();
 });
 
-it('keeps a pending Stop across startup confirmation and dismissal', () => {
+it('keeps a Stop across startup confirmation and dismissal', () => {
 	const { manager, session, stop, notify } = tab();
 	manager.updateSessionActivity('tab', 'osc-idle');
 	stop(990);
@@ -182,9 +186,10 @@ it('extends the Claude quiet interval for a real change above the footer', () =>
 	vi.advanceTimersByTime(180);
 	session.settlement?.render('complete' + footer);
 	vi.advanceTimersByTime(249);
-	expect(session.agentActivity).toBe('working');
-	vi.advanceTimersByTime(1);
 	expect(session.agentActivity).toBe('idle');
+	expect(session.settlement?.settled(session.agentActivityChangedAt!.getTime(), Date.now())).toBe(false);
+	vi.advanceTimersByTime(1);
+	expect(session.settlement?.settled(session.agentActivityChangedAt!.getTime(), Date.now())).toBe(true);
 });
 
 it('ignores a polled Grok UserPromptSubmit after its idle title without Stop logging', () => {
@@ -201,15 +206,12 @@ it('ignores a polled Grok UserPromptSubmit after its idle title without Stop log
 		tat_session_id: 'tab', tat_logged_at: 1050 }));
 	if (!submit) throw new Error('missing submission');
 	manager.applyHook('tab', submit, notify);
-	vi.advanceTimersByTime(439);
-	expect(session.agentActivity).toBe('working');
-	vi.advanceTimersByTime(1);
 	expect(session.agentActivity).toBe('idle');
-	expect(session.agentActivityChangedAt?.getTime()).toBe(1550);
+	expect(session.agentActivityChangedAt?.getTime()).toBe(1100);
 	expect(notify).not.toHaveBeenCalled();
 });
 
-it('does not apply A’s Stop cap to B’s pending idle or subsequent redraw', () => {
+it('does not apply A’s Stop cap to B’s idle or subsequent redraw', () => {
 	const { manager, session, stop, notify } = tab();
 	manager.updateSessionActivity('tab', 'osc-idle');
 	vi.advanceTimersByTime(300);
@@ -220,15 +222,17 @@ it('does not apply A’s Stop cap to B’s pending idle or subsequent redraw', (
 	vi.advanceTimersByTime(10);
 	stop(1000);
 	vi.advanceTimersByTime(40);
-	expect(session.agentActivity).toBe('working');
+	expect(session.agentActivity).toBe('idle');
+	expect(session.settlement?.settled(2450, Date.now())).toBe(false);
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 	expect(notify).toHaveBeenCalledOnce();
 	vi.advanceTimersByTime(100);
 	session.settlement?.render('last line of B');
 	vi.advanceTimersByTime(249);
-	expect(session.agentActivity).toBe('working');
-	vi.advanceTimersByTime(1);
 	expect(session.agentActivity).toBe('idle');
+	expect(session.settlement?.settled(session.agentActivityChangedAt!.getTime(), Date.now())).toBe(false);
+	vi.advanceTimersByTime(1);
+	expect(session.settlement?.settled(session.agentActivityChangedAt!.getTime(), Date.now())).toBe(true);
 });
 
 it('preserves A’s delayed completion across B’s approval and Stop replay', () => {
@@ -287,19 +291,26 @@ it('retains a genuine idle title after a buffered spinner and an earlier Stop', 
 });
 
 it('keeps a late Codex rollout completion independent of B’s approval', () => {
-	const { manager, session, notify } = tab('codex');
+	const { manager, session, notifyTerminal } = tab('codex');
 	manager.updateSessionActivity('tab', 'osc-clear-idle');
 	vi.advanceTimersByTime(300);
 	manager.writeToSession('tab', 'B\r');
 	manager.updateSessionActivity('tab', 'osc-working');
-	session.settlement?.notify(notify, true, 1000);
+	const runtime = manager['runtimeFor'](agents.codex) as CodexRuntime;
+	runtime['host'].complete(session, 'A', 1000);
+	expect(notifyTerminal).toHaveBeenCalledWith('tab', 'task_complete', 'A');
+	expect(session.agentActivity).toBe('working');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 	manager.updateSessionActivity('tab', 'osc-blocked');
 	vi.runAllTimers();
 	expect(session.agentActivity).toBe('blocked');
-	expect(notify).toHaveBeenCalledOnce();
+	runtime['host'].complete(session, undefined, 1400);
+	expect(session.agentActivity).toBe('idle');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1400);
+	expect(notifyTerminal).toHaveBeenCalledOnce();
 });
 
-it('records delayed A while B’s newer Stop is still pending without replacing B’s reply', () => {
+it('records delayed A while B’s newer Stop is already recorded without replacing B’s reply', () => {
 	const { manager, session, stop, notify } = tab();
 	manager.updateSessionActivity('tab', 'osc-idle');
 	vi.advanceTimersByTime(300);
@@ -309,11 +320,7 @@ it('records delayed A while B’s newer Stop is still pending without replacing 
 	stop(1600);
 	stop(1000);
 	stop(1000);
-	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 	expect(session.lastReply?.endedAt).toBe(new Date(1600).toISOString());
-	expect(session.agentActivity).toBe('working');
-	expect(notify).toHaveBeenCalledOnce();
-	vi.advanceTimersByTime(250);
 	expect(session.agentActivity).toBe('idle');
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1600);
 	expect(notify).toHaveBeenCalledTimes(2);
@@ -381,9 +388,92 @@ it('keeps queued B’s idle deadline when the poll trails both spinners and the 
 	manager.updateSessionActivity('tab', 'osc-idle');
 	stop(1100);
 	vi.advanceTimersByTime(249);
-	expect(session.agentActivity).toBe('working');
+	expect(session.agentActivity).toBe('idle');
+	expect(session.settlement?.settled(2450, Date.now())).toBe(false);
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1100);
 	expect(notify).toHaveBeenCalledOnce();
 	vi.advanceTimersByTime(1);
 	expect(session.agentActivity).toBe('idle');
+});
+
+it('starts Grok on SessionStart and UserPromptSubmit in the same poll', () => {
+	const { manager, session, notify } = tab('grok');
+	session.agentActivity = 'idle';
+	session.titleState = 'idle';
+	vi.setSystemTime(1500);
+	for (const [hook_event_name, tat_logged_at] of [['SessionStart', 1000], ['UserPromptSubmit', 1200]]) {
+		const event = parseHookLine(JSON.stringify({ hook: 'grok', tat_session_id: 'tab', hook_event_name, tat_logged_at }));
+		manager.applyHook('tab', event!, notify);
+	}
+	expect(session.agentActivity).toBe('working');
+	expect(session.agentActivityChangedAt?.getTime()).toBe(1200);
+});
+
+it('polls and finishes agy after a digit approval and a fast command', () => {
+	const { manager, session, notify } = tab('agy');
+	session.createdAt = new Date(0);
+	session.conversation = { onCaptured: vi.fn() };
+	manager.updateSessionActivity('tab', 'screen-blocked');
+	manager.writeToSession('tab', '1');
+	vi.setSystemTime(2250);
+	const poll = vi.fn();
+	const signal = screenActivity(session, { kind: 'screen', screen: 'idle' }, poll);
+	manager.updateSessionActivity('tab', signal!);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'agy', hookEventName: 'Stop',
+		tat_session_id: 'tab', tat_logged_at: 2050, conversationId: '12345678-1234-1234-1234-123456789abc',
+		terminationReason: 'NO_TOOL_CALL' }))!, notify);
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('idle');
+	expect(poll).toHaveBeenCalledOnce();
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('alerts once for delayed A after B ended without rolling back the latest end', () => {
+	const { session, stop, notify } = tab();
+	vi.setSystemTime(1600);
+	stop(1600);
+	vi.advanceTimersByTime(500);
+	stop(1000);
+	stop(1000);
+	expect(notify).toHaveBeenCalledTimes(2);
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1600);
+});
+
+it.each(['before', 'after'])('tracks Claude B and C queued during A with Stops %s the next spinner', order => {
+	const { manager, session, stop, notify } = tab();
+	for (const prompt of ['B', 'C']) {
+		vi.advanceTimersByTime(100);
+		manager.writeToSession('tab', prompt + '\r');
+		manager.updateSessionActivity('tab', 'osc-working');
+	}
+	for (const end of [2000, 3000]) {
+		if (order === 'before') {
+			vi.setSystemTime(end);
+			stop(end);
+			expect(session.agentActivity).toBe('idle');
+		}
+		vi.setSystemTime(end + 80);
+		manager.updateSessionActivity('tab', 'osc-working');
+		if (order === 'after') stop(end);
+		vi.advanceTimersByTime(300);
+		expect(session.agentActivity).toBe('working');
+		expect(session.lastTurnEndedAt?.getTime()).toBe(end);
+	}
+	vi.setSystemTime(4000);
+	stop(4000);
+	expect(session.agentActivity).toBe('idle');
+	expect(notify).toHaveBeenCalledTimes(3);
+});
+
+it('keeps the agy interrupt time and alerts once for an earlier Stop on the first poll', () => {
+	const { manager, session, notify } = tab('agy');
+	session.createdAt = new Date(0);
+	session.conversation = { onCaptured: vi.fn() };
+	manager.updateSessionActivity('tab', 'hook-stop');
+	const event = parseHookLine(JSON.stringify({ hook: 'agy', hookEventName: 'Stop', tat_session_id: 'tab',
+		tat_logged_at: 900, conversationId: '12345678-1234-1234-1234-123456789abc', terminationReason: 'NO_TOOL_CALL' }));
+	manager.applyHook('tab', event!, notify);
+	manager.applyHook('tab', event!, notify);
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
+	expect(notify).toHaveBeenCalledOnce();
 });

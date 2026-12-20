@@ -1,3 +1,4 @@
+import type { TurnSettlement } from './TurnSettlement';
 import { supportsReadiness } from './AgentReadiness';
 import { isStopMode, type ReplyMode } from './LastReply';
 import type { CliData, CliFlags, CliHandler } from 'obsidian';
@@ -60,6 +61,7 @@ export class CliInputError extends Error {
 
 export interface CliContext {
 	api: TerminalAgentTabsApi;
+	settlement: (id: string) => TurnSettlement | undefined;
 	agentSignalChangedAt: (id: string) => number | undefined;
 	capabilities?: (id: string) => import('./agents/hooks').Capabilities | undefined;
 	replySource: (id: string) => ReplyMode;
@@ -160,14 +162,17 @@ export function isWaitSettled(
 	mode: ReplyMode,
 	agentChangedMs: number | undefined,
 	now: number,
+	screen?: TurnSettlement,
 ): boolean {
 	if (target.agentActivity === 'working') return false;
 	if (sinceMs === undefined) return true;
-	if (target.lastTurnEndedAt && Date.parse(target.lastTurnEndedAt) > sinceMs) return true;
-	if (agentChangedMs === undefined || agentChangedMs <= sinceMs) return false;
-	if (!isStopMode(mode) || target.agentActivity === 'blocked') return true;
+	const stop = target.lastTurnEndedAt ? Date.parse(target.lastTurnEndedAt) : -Infinity;
+	const end = Math.max(stop, agentChangedMs ?? -Infinity);
+	if (end <= sinceMs) return false;
+	if (target.agentActivity === 'blocked') return true;
 	// Interrupted turns and some slash commands go idle without a Stop.
-	return target.agentActivity === 'idle' && now - agentChangedMs >= STOP_GRACE_MS;
+	if (isStopMode(mode) && stop <= sinceMs && now - end < STOP_GRACE_MS) return false;
+	return screen?.settled(end, now) ?? true;
 }
 
 function hasActivityAfter(target: PublicSessionInfo, sinceMs: number): boolean {
@@ -368,7 +373,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 			return cliError('activity_unknown', 'this tab does not report agent activity (plain shell, or an agent TAT cannot track yet)');
 		}
 		const waitedMs = ctx.now() - startedAt;
-		if (isWaitSettled(target, sinceMs, ctx.replySource(id), ctx.agentSignalChangedAt(id), ctx.now())) {
+		if (isWaitSettled(target, sinceMs, ctx.replySource(id), ctx.agentSignalChangedAt(id), ctx.now(), ctx.settlement(id))) {
 			return cliOk({ sessionId: id, settled: true, agentActivity: target.agentActivity, waitedMs });
 		}
 		if (waitedMs >= timeout) {
