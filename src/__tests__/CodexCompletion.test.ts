@@ -79,6 +79,15 @@ describe('Codex completion notifications', () => {
 		expect(await monitor.poll(file, 12100)).toEqual([]);
 	});
 
+	it('keeps quick turns after the fallback title ends but before rollout discovery', async () => {
+		monitor.title(true, 1100);
+		monitor.title(false, 1300);
+		expect(await monitor.poll(undefined, 4000)).toEqual([{ message: 'Codex finished its turn.', endedAt: 1300 }]);
+		appendFileSync(file, line(1250, 'A') + line(1600, 'B') + aborted(1800, 'C'));
+		expect(await monitor.poll(file, 4100)).toEqual([{ message: 'reply 1600', endedAt: 1600 }, { endedAt: 1800 }]);
+		expect(await monitor.poll(file, 4200)).toEqual([]);
+	});
+
 	it('ends silently on abort and cancels the missing-file fallback', async () => {
 		monitor.title(true, 1100);
 		monitor.title(false, 1300);

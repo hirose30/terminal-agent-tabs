@@ -13,7 +13,20 @@ function prompt(id: string, priority: number, lines: Rule['lines'], message: Reg
 	return { id, priority, lines, numbered, region: 'flat', all, outcome: { type: 'screen', state: 'blocked', message } };
 }
 
+// A completed prompt can remain above the active one. Keep the last
+// footer and its prompt, including instructions wrapped across rows.
+function promptRegion(screen: string): string {
+	const footer = /\besc\s+to\s+(?:cancel|interrupt|go\s+back)\b/gi;
+	let start = 0, end = 0;
+	while (footer.test(screen)) {
+		start = end;
+		end = footer.lastIndex;
+	}
+	return screen.slice(start);
+}
+
 export const codex: Definition = {
+	promptRegion,
 	settle: { settleMs: 200, maxSettleMs: 1500 },
 	runtime: CodexRuntime, readReply: session => session.runtime?.read(session) ?? null,
 	reply: 'codex-transcript', capture: 'rollout',

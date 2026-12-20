@@ -872,7 +872,8 @@ it('retries a dropped agy approval pattern on the next fresh frame', () => {
 	monitor.destroy();
 });
 
-it.each(['', '› 1. Earlier selection\n'])('keeps one Codex field alert through edits and pauses after %j', prior => {
+it.each(['', '› 1. Earlier selection\n',
+	'Would you like to run the following command?\n› 1. Yes\nPress enter to confirm or esc to cancel\n'])('keeps one Codex field alert through edits and pauses after %j', prior => {
 	const { manager } = tab('codex');
 	const monitor = manager['plugin'].outputMonitor;
 	const alert = vi.fn();
@@ -883,6 +884,7 @@ it.each(['', '› 1. Earlier selection\n'])('keeps one Codex field alert through
 	let field = prior + 'Field 1/1\nenter to submit · esc to cancel\n';
 	for (const edit of ['', 'part', '3', '\x1b[200~paste\x1b[201~']) {
 		if (edit) manager.writeToSession('tab', edit);
+		if (edit.startsWith('\x1b')) field = field.slice(prior.length);
 		field += edit;
 		monitor.feed('tab', field, { profile: 'codex', getVisibleText: () => field });
 		vi.advanceTimersByTime(3000);
@@ -922,6 +924,53 @@ it('recognizes the Claude composer after digit decline with Stop logging disable
 		hooks: session.capabilities.hooks, getVisibleText: () => text };
 	expect(context.profile).toBe('none');
 	monitor.feed('tab', text, context);
+	vi.advanceTimersByTime(250);
+	expect(session.agentActivity).toBe('idle');
+	expect(session.lastTurnEndedAt).toBeUndefined();
+	monitor.destroy();
+});
+
+it.each(['visible', 'gone', 'replaced'])('keeps a fast Claude permission answer across a spinner, menu %s', menu => {
+	const { manager, session, notify } = tab();
+	manager.checkStartupScreen('tab', 'Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel');
+	vi.setSystemTime(1050);
+	manager.writeToSession('tab', '1');
+	if (menu === 'gone') manager.checkStartupScreen('tab', 'Running');
+	vi.setSystemTime(1200);
+	manager.updateSessionActivity('tab', 'osc-working');
+	if (menu === 'replaced') manager.checkStartupScreen('tab', '❯ 1. First\n  2. Second\nEsc to cancel');
+	vi.setSystemTime(1500);
+	const permission = (tat_logged_at: number) => manager.applyHook('tab', parseHookLine(JSON.stringify({
+		hook: 'Notification', notification_type: 'permission_prompt', tat_session_id: 'tab', tat_logged_at }))!, notify);
+	permission(1100);
+	expect(session.agentActivity).toBe('working');
+	expect(notify).toHaveBeenCalledOnce();
+	permission(1400);
+	expect(session.agentActivity).toBe('blocked');
+});
+
+it.each([true, false])('sees a brief Claude composer before typing with Stop logging %s', hookLogStopEnabled => {
+	const { manager, session } = tab();
+	session.capabilities = launchCapabilities('claude', { ...DEFAULT_SETTINGS, hookLogStopEnabled });
+	const monitor = manager['plugin'].outputMonitor;
+	monitor.onEvent((id, event) => manager.acceptOutput(id, event));
+	const draw = (text: string) => {
+		monitor.feed('tab', text, { profile: manager.getOutputDetectionProfile('tab'), agentKind: session.agentKind,
+			hooks: session.capabilities?.hooks, getVisibleText: () => text });
+		manager.checkStartupScreen('tab', text);
+		monitor.sample('tab', text);
+	};
+	manager.updateSessionActivity('tab', 'hook-blocked', { hook: true, loggedAtMs: 1000 });
+	draw('────\n❯\n────');
+	vi.advanceTimersByTime(50);
+	manager.writeToSession('tab', '3');
+	draw('────\n❯\n────');
+	expect(session.agentActivity).toBe('blocked');
+	vi.advanceTimersByTime(10);
+	draw('Declined\n────\n❯\n────');
+	vi.advanceTimersByTime(10);
+	manager.writeToSession('tab', 'n');
+	draw('Declined\n────\n❯ n\n────');
 	vi.advanceTimersByTime(250);
 	expect(session.agentActivity).toBe('idle');
 	expect(session.lastTurnEndedAt).toBeUndefined();

@@ -131,6 +131,10 @@ export class OutputMonitor {
 	sample(sessionId: string, rendered?: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
 		if (!buf) return;
+		// Typing can replace the empty composer before the trailing sample.
+		if (rendered !== undefined && buf.hooks && buf.idleComposer?.test(regions(rendered).lines)) {
+			this.emit(sessionId, { kind: 'screen', screen: 'idle' });
+		}
 		// Preserve even a single parsed working frame between trailing samples.
 		if (rendered !== undefined && !buf.hooks && !definition(buf.profile).screenDelayMs) {
 			this.checkPatterns(sessionId, false, rendered);
@@ -154,8 +158,10 @@ export class OutputMonitor {
 		if (data !== '\r' && data !== '\x1b' && data !== '\x03') {
 			if (!/^\d$/.test(data)) return;
 			// A prior menu can remain visible above the current field.
-			const input = regions(buf.getVisibleText?.() ?? '');
-			if (!matchRule(definition(buf.profile).screens, input, buf.hooks)?.numbered) return;
+			const agent = definition(buf.profile);
+			const screen = buf.getVisibleText?.() ?? '';
+			const input = regions(agent.promptRegion?.(screen) ?? screen);
+			if (!matchRule(agent.screens, input, buf.hooks)?.numbered) return;
 		}
 		buf.blocked = false;
 		buf.sampledPrompt = false;
@@ -181,7 +187,8 @@ export class OutputMonitor {
 		}
 		const agent = definition(buf.profile);
 		const recent = buf.lastLines.join('\n');
-		const input = regions(rendered ?? (buf.getVisibleText ? text : recent), recent);
+		const screen = rendered ?? (buf.getVisibleText ? text : recent);
+		const input = regions(agent.promptRegion?.(screen) ?? screen, recent);
 		const rule = matchRule(agent.screens, input, buf.hooks);
 		const outcome = rule?.outcome;
 		if (rendered !== undefined && !(outcome?.type === 'screen' && outcome.state === 'working')) return;

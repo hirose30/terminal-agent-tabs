@@ -20,7 +20,7 @@ import { startupScreen } from './StartupScreen';
 import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import type { OutputEvent } from './OutputMonitor';
-import { applyActivity, screenActivity, type ActivityOptions } from './ActivitySignals';
+import { applyActivity, retireVisiblePrompt, screenActivity, type ActivityOptions } from './ActivitySignals';
 import { countBlockedSessions, isPromptAnswer } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
@@ -847,11 +847,9 @@ export class SessionManager {
 		const prompt = agents[session.agentKind].visiblePrompt;
 		if (prompt && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
 			if (!screen && prompt.test(text)) {
-				if (typeof session.pendingPrompt !== 'number') session.pendingPrompt = Date.now();
-			} else if (typeof session.pendingPrompt === 'number') {
-				// Retire the menu. Only its delayed permission notification
-				// can still need the answer, never a new PreToolUse picker.
-				session.pendingPrompt = (session.lastInputAt ?? -Infinity) > session.pendingPrompt ? 'answered' : undefined;
+				session.pendingPrompt ??= Date.now();
+			} else {
+				retireVisiblePrompt(session);
 			}
 		}
 		if (screen === session.startupScreen) return;

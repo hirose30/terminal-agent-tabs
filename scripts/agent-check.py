@@ -537,6 +537,7 @@ class Check:
             ("R2", self.fresh),
             ("A1", self.trial),
         ]
+        cleanup_failed = False
         for names, check in groups:
             pending = [k for k in names.split() if k in self.ids and k not in self.rows]
             if not pending:
@@ -545,8 +546,12 @@ class Check:
                 reason = check() or "prerequisite unavailable"
             except (RuntimeError, KeyError, OSError, ValueError) as exc:
                 reason = str(exc)
-                failed = next((k for k in pending if k not in self.rows), pending[-1])
-                self.result(failed, "FAIL", reason)
+                failed = next((k for k in pending if k not in self.rows), None)
+                if failed is None:
+                    log("Cleanup failed after checks:", reason)
+                    cleanup_failed = True
+                else:
+                    self.result(failed, "FAIL", reason)
             for key in pending:
                 if key not in self.rows:
                     self.result(key, "SKIP", reason)
@@ -557,7 +562,7 @@ class Check:
         for row in rows:
             evidence = row["evidence"].replace("|", r"\|").replace("\n", " ")
             print(f"| {row['id']} | {row['result']} | {evidence} |")
-        return int(any(row["result"] == "FAIL" for row in rows))
+        return int(cleanup_failed or any(row["result"] == "FAIL" for row in rows))
 
     def trial(self):
         folder = self.a.root / f"trial-{time.time_ns()}"

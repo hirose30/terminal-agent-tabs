@@ -142,6 +142,26 @@ class SendTimeout(unittest.TestCase):
                 check.turn.assert_called_once_with("on-time")
                 self.assertEqual(check.rows["C2"]["result"], "PASS")
 
+    def test_retry_cleanup_failure_preserves_timing_skips(self):
+        with TemporaryDirectory() as root:
+            check = Check(SimpleNamespace(only="S1,S2,C3", slow=False, with_trial=False, json=None,
+                                          cwd=Path(root), profile="grok"))
+            check.sessions = lambda: {sid: {"agentKind": "grok", "title": "", "agentActivity": "idle"}
+                                      for sid in ("first", "retry")}
+            check.startup = Mock(return_value=(True, "", "❯"))
+            check.call = Mock(side_effect=[
+                {"ok": True, "session": {"sessionId": "first"}}, {"_timed_out": True}, {"closed": True},
+                {"ok": True, "session": {"sessionId": "retry"}}, {"_timed_out": True},
+                RuntimeError("close retry failed"), RuntimeError("close retry failed"),
+            ])
+            log = Mock()
+            with patch.dict(Check.call.__globals__, log=log), patch("builtins.print"):
+                self.assertEqual(check.run(), 1)
+            for key in ("S1", "S2", "C3"):
+                self.assertEqual(check.rows[key]["result"], "SKIP")
+                self.assertIn("timed out twice", check.rows[key]["evidence"])
+            self.assertIn("close retry failed", str(log.call_args))
+
     def test_startup_failure_on_either_attempt_survives_retry(self):
         for startup in [(True, False), (False, True)]:
             with self.subTest(startup=startup):

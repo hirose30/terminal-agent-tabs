@@ -48,7 +48,8 @@ export class CodexCompletion {
 		if (readable || messages.length || this.idleAt === undefined || now - this.idleAt < FALLBACK_MS) return messages;
 		const endedAt = this.idleAt;
 		this.idleAt = undefined;
-		this.replayThrough = now;
+		// Quick turns can finish between the idle title and this poll.
+		this.replayThrough = Math.max(this.replayThrough, endedAt);
 		return [{ message: 'Codex finished its turn.', endedAt }];
 	}
 

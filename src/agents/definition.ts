@@ -73,6 +73,7 @@ export interface Definition {
 	screens: Rule[];
 	startup?: Rule[];
 	screenDelayMs?: number;
+	promptRegion?: (screen: string) => string;
 	visiblePrompt?: RegExp;
 	idleComposer?: RegExp;
 	config?: { directory: string; env: string; transcripts: string };

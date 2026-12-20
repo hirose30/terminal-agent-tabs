@@ -93,8 +93,8 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `agents/GrokAgent.ts` | `GrokAgent.test.ts` covers titles, UUID and workspace checks, managed hook isolation, relay routing, permission requests, silent cancellations and failures, 300-line and clipped answers. Grok uses `assign-id`, supports readiness, submission and Stop waits, and adds `grok-stop-hook` to `PublicReply.source`. |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 | `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
-| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, fallback, forward reads across large appends, repeated polls and rewinds |
-| `SessionManager.ts` | `SessionSignals.test.ts` covers picker navigation, answers before relay startup, consecutive approvals, field edits, digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
+| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, quick turns during title fallback, forward reads across large appends, repeated polls and rewinds |
+| `SessionManager.ts` | `SessionSignals.test.ts` covers picker navigation, answers across resumed spinners, consecutive approvals, field edits below old approvals, brief composers after digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
 
 Tests live in `src/__tests__/`. Use manual UAT for views, plugin lifecycle and real terminal sessions.
 
@@ -140,7 +140,9 @@ the quiet period. C3 still requires the first settled wait at or after the end.
 
 If the timed prompt send hangs, the check retries once in a fresh tab. C1 and
 K1 retain evidence from both attempts and fail if either fails. A second
-timeout skips S1, S2 and C3 because observation started late.
+timeout skips S1, S2 and C3 because observation started late. A cleanup failure
+after all requested checks have results goes to stderr and sets exit status 1
+while preserving those results.
 
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted
 test folder. Fresh-folder confirmations are left unanswered. Use `--only K1,C1`

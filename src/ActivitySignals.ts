@@ -32,6 +32,13 @@ export function screenActivity(session: Session, event: OutputEvent, pollHooks?:
 	if (event.screen === 'idle') return 'screen-ready';
 }
 
+// A delayed permission notification can still consume this answer once.
+// A subsequent PreToolUse picker must never inherit it.
+export function retireVisiblePrompt(session: Session): void {
+	if ((session.lastInputAt ?? -Infinity) > (session.pendingPrompt ?? Infinity)) session.answeredPermission = true;
+	session.pendingPrompt = undefined;
+}
+
 export interface ActivityOptions {
 	source?: 'observed' | 'default';
 	reply?: string;
@@ -73,15 +80,16 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		&& session.capabilities?.hooks && session.blockedByHookAt === undefined) {
 		session.pendingPrompt ??= at;
 	} else if (event === 'osc-working' && agents[session.agentKind].visiblePrompt) {
-		session.pendingPrompt = undefined;
+		retireVisiblePrompt(session);
 	}
 	if (event === 'hook-blocked') {
 		if (at <= (session.lastTurnEndedAt?.getTime() ?? -Infinity)
 			|| at < Math.max(session.lastSubmissionAt ?? -Infinity, session.blockedByHookAt ?? -Infinity)) return;
-		const pending = session.pendingPrompt;
+		const answered = session.answeredPermission;
+		session.answeredPermission = false;
+		if (permission && answered) return;
+		const shown = Math.min(at, session.pendingPrompt ?? at);
 		session.pendingPrompt = undefined;
-		if (permission && pending === 'answered') return;
-		const shown = typeof pending === 'number' ? Math.min(at, pending) : at;
 		if ((session.lastInputAt ?? -Infinity) > shown) return;
 	} else if (hook || event === 'hook-stop') {
 		// An accepted picker can follow a buffered spinner. A Stop for
@@ -89,7 +97,8 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		const since = event === 'hook-stop' ? session.blockedByHookAt ?? previous : previous;
 		if (at < since) return;
 		if (event === 'osc-working' || event === 'hook-working') session.lastSubmissionAt = at;
-		if (session.pendingPrompt === 'answered' || at >= (session.pendingPrompt ?? Infinity)) session.pendingPrompt = undefined;
+		session.answeredPermission = false;
+		if (at >= (session.pendingPrompt ?? Infinity)) session.pendingPrompt = undefined;
 	}
 	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
 		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;
