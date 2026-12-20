@@ -783,6 +783,9 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
+				if (session.questionKeys && session.questionKeys !== 'answered' && session.questionKeys.includes(data)) {
+					session.questionKeys = 'answered';
+				}
 				if (isPromptAnswer(data)) {
 					session.lastInputAt = Date.now();
 					this.plugin.outputMonitor.answerPrompt(sessionId, data);
@@ -810,7 +813,14 @@ export class SessionManager {
 	acceptOutput(id: string, event: OutputEvent, pollHooks?: () => void): boolean {
 		const session = this.sessions.get(id);
 		if (!session || session.startupScreen) return false;
+		if (event.kind === 'activity_update' && session.questionKeys) {
+			if (session.questionKeys !== 'answered') return false;
+			session.questionKeys = undefined;
+			this.updateSessionActivity(id, session.titleState === 'idle' ? 'osc-clear-idle' : 'hook-working');
+			return true;
+		}
 		const activity = screenActivity(session, event, pollHooks);
+		if (activity && event.kind === 'action_needed' && event.questionKeys) session.questionKeys = event.questionKeys;
 		if (activity) this.updateSessionActivity(id, activity);
 		else if (event.kind === 'screen' || (event.kind === 'action_needed' && event.agentActivity === 'blocked')
 			|| (event.kind === 'activity_update' && session.titleState === 'blocked')) return false;
@@ -818,9 +828,17 @@ export class SessionManager {
 	}
 
 	applyHook(id: string, event: HookEvent, notify: () => void): void {
-		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply) =>
+		const session = this.sessions.get(id);
+		dispatchHook(event, session, os.homedir(), notify, (activity, reply) => {
+			const wasBlocked = session?.agentActivity === 'blocked';
 			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
-				permission: event.rawNotificationType === 'permission_prompt' }));
+				permission: event.rawNotificationType === 'permission_prompt' });
+			// A question's PreToolUse signal has no accompanying notification.
+			if (activity === 'hook-blocked' && event.notificationType === 'agent_event'
+				&& !wasBlocked && session?.agentActivity === 'blocked') {
+				this.plugin.notifyTerminal(id, 'action_needed', 'Question asked');
+			}
+		});
 	}
 
 	getReplyMode(sessionId: string): ReplyMode {

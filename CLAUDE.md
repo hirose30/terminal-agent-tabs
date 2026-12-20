@@ -71,7 +71,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 
 | File | What's tested |
 |------|--------------|
-| `agents/rules.ts` | `AgentRules.test.ts` covers precedence, captured screens, hooks-off replay, prompt sampling and notification delay. |
+| `agents/rules.ts` | `AgentRules.test.ts` covers precedence, captured screens, question footers, hooks-off replay, prompt sampling and notification delay. |
 | `agents/hooks.ts`, `agents/resume.ts` | `AgentLaunch.test.ts` covers launch flags, Codex picker restores and API resumes, environment isolation, hook routing, resume arguments and capture overrides. |
 | `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers immediate title and Stop transitions, interrupts, redraw caps, newer prompts and teardown. |
 | `agents/AgyAgent.ts` | `AgyAgent.test.ts` covers hook installation and relay isolation, Stop reasons, approval and interruption screens, per-tab UUID persistence and 300-line `agy-transcript` replies. Public API and CLI tests cover required agy `resumeId`, readiness and submission. |
@@ -81,12 +81,12 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `OscParser.ts` | OSC sequence parsing, split-chunk buffering, reset, per-agent title activity |
 | `TerminalKeys.ts` | `TerminalKeys.test.ts` covers shortcut bytes, settings, platform, modifiers, IME and event phases |
 | `AgentReadiness.ts` | First idle title, output quiet period, redraw cap, startup spinners, blocked and Stop signals and unsupported kinds |
-| `CliCommands.ts` | Startup waits, bounded screen quiet for `wait since=`, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
+| `CliCommands.ts` | Startup waits, bounded screen quiet for `wait since=`, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, the `read` action notification count, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
 | `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths. ManagedHooks and SettingsMigration tests cover the default-on switch, disabled launches and existing files. |
 | `HookEventMonitor.ts`, `agents/ClaudeHooks.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing. AgentRules tests cover failed rotation, startup and cursor replay after truncation |
-| `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
+| `NotificationStore.ts` | Add/dismiss/clear, per-session counts, action notification callbacks, onChange subscriptions |
 | `LastReply.ts`, `agents/CodexMessage.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `agents/CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
 | `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `none` and during startup screens, input footer for `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
@@ -94,7 +94,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 | `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
 | `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, quick turns during title fallback, forward reads across large appends, repeated polls and rewinds |
-| `SessionManager.ts` | `SessionSignals.test.ts` covers Codex resume picker readiness, picker navigation, answers across resumed spinners, consecutive approvals, field edits below old approvals, brief composers after digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
+| `SessionManager.ts` | `SessionSignals.test.ts` covers Grok and agy question dialogs through redraws and busy titles, Claude question alerts, Codex resume picker readiness, picker navigation, answers across resumed spinners, consecutive approvals, field edits below old approvals, brief composers after digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
 
 Tests live in `src/__tests__/`. Use manual UAT for views, plugin lifecycle and real terminal sessions.
 
@@ -143,6 +143,11 @@ K1 retain evidence from both attempts and fail if either fails. A second
 timeout skips S1, S2 and C3 because observation started late. A cleanup failure
 after all requested checks have results goes to stderr and sets exit status 1
 while preserving those results.
+
+Q1 asks for a Red/Blue question in a separate tab. It checks for blocked within
+five seconds of the dialog, one action notification and a return to working or
+idle within five seconds of answering. A printed question without a waiting
+dialog is a SKIP. Run it alone with `--only Q1`.
 
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted
 test folder. Fresh-folder confirmations are left unanswered. Use `--only K1,C1`

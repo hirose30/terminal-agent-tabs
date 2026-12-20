@@ -11,7 +11,7 @@ An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within 
 - **Session Sidebar**: Overview of all sessions with status, notifications, and quick navigation
 - **Per-Tab Font Size**: Adjust font size independently for each tab (Ctrl/Cmd +/-)
 - **Send Selection**: Send selected text from your notes to the active session
-- **Agent activity**: agy tabs use hooks and the rendered screen. Grok tabs use terminal titles and hooks for working, idle and blocked states. Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications.
+- **Agent activity**: agy tabs use hooks and the rendered screen. Grok tabs use terminal titles and hooks for working, idle and blocked states. Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications. Grok and agy question dialogs show blocked and raise one “Action needed” notification, even with managed hooks off. Claude Code raises the same alert when its AskUserQuestion hook blocks a tab.
 - **Dynamic Titles**: Tab titles auto-update based on terminal output (OSC sequences)
 - **Session Resume**: Resume previous sessions from termination screen or tab menu
 - **Split Views**: Split session tabs horizontally or vertically
@@ -319,7 +319,7 @@ When a command reaches the plugin, `obsidian-cli` exits with 0 even on failure. 
 | `profiles` | — | `profiles`, an array of [PublicProfileInfo](#publicprofileinfo-fields) objects. Use an `id` as `profile=` for `new`. |
 | `new` | `caller=` (required), `profile=<cliId>`, `cwd=<absolute path>`, `foreground`, `ready`, `timeout=<ms>` | `session` for the new tab, plus `ready` when requested. It opens behind the active tab unless `foreground` is given, and its `openedBy` is `caller`. |
 | `send` | `caller=`, `id=` and exactly one of `text=` or `key=` required, optional `noenter`, `force` | `sessionId`, `sentAt` and `submitted`. With `key=`, also returns normalized `keys` and timestamps the first key. |
-| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity` and `text`, like `readScreen()`. Claude Code in full-screen mode and Codex keep no scrollback, so `lines` cannot recover earlier output. Use `reply` for the final message. |
+| `read` | `id=` (required), `lines=<n>` | `sessionId`, `agentActivity`, `text` and `actionNeededCount`. The count includes all `action_needed` notifications since this session started, including dismissed ones. Claude Code in full-screen mode and Codex keep no scrollback, so `lines` cannot recover earlier output. Use `reply` for the final message. |
 | `reply` | `id=` (required), `since=<ISO time>` | `sessionId`, `agentActivity` and the [PublicReply fields](#agent-replies). |
 | `wait` | `id=` (required), `until=settled` or `until=ready`, `since=<ISO time>`, `timeout=<ms>` | `sessionId`, `settled`, `agentActivity` and `waitedMs`. See below. |
 | `close` | `caller=`, `id=` (both required), `force` | `sessionId` and `closed`. |

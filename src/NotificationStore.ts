@@ -7,6 +7,8 @@ export class NotificationStore {
 	private listeners: Set<NotificationChangeCallback> = new Set();
 	private maxNotifications = 200;
 
+	constructor(private onActionNeeded?: (sessionId: string) => void) {}
+
 	addNotification(
 		sessionId: string,
 		type: NotificationType,
@@ -25,6 +27,7 @@ export class NotificationStore {
 		};
 
 		this.notifications.unshift(notification);
+		if (type === 'action_needed') this.onActionNeeded?.(sessionId);
 
 		if (this.notifications.length > this.maxNotifications) {
 			this.notifications = this.notifications.slice(0, this.maxNotifications);

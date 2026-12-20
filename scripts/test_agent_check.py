@@ -4,13 +4,111 @@ import json
 import runpy
 import subprocess
 from tempfile import TemporaryDirectory
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 Check = runpy.run_path(str(Path(__file__).with_name("agent-check.py")))["Check"]
+
+
+class QuestionDialog(unittest.TestCase):
+    agy = "Question 1/1: Which color do you prefer?\n> 1. Red\n  2. Blue\n↑/↓ Navigate · enter Select · esc Skip\nesc to cancel"
+    grok = "◆ Waiting for answers: Which color do you prefer?\n┃ 1 (○) Red\n┃ 2 (○) Blue\n┃ Enter:submit\nTab:next answer │ Esc:scrollback │ Shift+x:dismiss"
+    grok_idle = (
+        "Hooks loaded with 22 errors\nDeny rule ... isn't enforced\n"
+        "╭────────────────────────────────────────────────────╮\n"
+        "│ ❯                                                  │\n"
+        "╰──────────────── Grok 4.7 (high) · always-approve ──╯\n"
+        "Shift+Tab:mode  │  Ctrl+x:shortcuts         [unified]"
+    )
+    printed = "Which color do you prefer, Red or Blue?\n› Ask Codex to do anything"
+
+    def replay(self, kind, dialog, block=1, alerts=1, clear=1, replacement=None, duplicate=False, idle="❯"):
+        with TemporaryDirectory() as root:
+            check = Check(SimpleNamespace(only="Q1", cwd=Path(root), slow=False, with_trial=False, json=None))
+            check.sid = "tab"
+            check.tab = lambda folder: nullcontext({})
+            check.startup = lambda r: (True, "", "❯")
+            check.sessions = lambda: {"tab": {"agentKind": kind, "agentActivity": "idle"}}
+            self.t = 0
+            keys = []
+
+            def ticks(seconds):
+                start = self.t
+                while self.t <= start + seconds:
+                    yield
+                    self.t += 0.5
+
+            def send(action, **flags):
+                self.assertEqual(action, "send")
+                if "key" in flags:
+                    keys.append(flags["key"])
+                    self.answered = self.t
+                else:
+                    self.assertIn("options Red and Blue", flags["text"])
+                return {"ok": True}
+
+            def read():
+                if not check.call.called:
+                    return {"text": idle, "agentActivity": "idle", "actionNeededCount": 2}
+                answered = keys and keys[-1] in ("esc", "enter")
+                gone = answered and self.t - self.answered >= clear
+                state = "idle" if gone or dialog == self.printed else "blocked" if self.t >= block else "working"
+                text = "❯" if gone else replacement if replacement and self.t >= 2 else dialog
+                count = alerts if self.t >= block else 0
+                if duplicate and gone:
+                    count += 1
+                return {"text": text, "agentActivity": state, "actionNeededCount": 2 + count}
+
+            check.call = Mock(side_effect=send)
+            check.read = read
+            with patch.dict(Check.call.__globals__, ticks=ticks, now=lambda: self.t, log=lambda *args: None), patch("builtins.print"):
+                check.run()
+            return check.rows["Q1"], keys
+
+    def test_question_and_clear(self):
+        for kind, dialog, keys in [("agy", self.agy, ["esc"]), ("grok", self.grok, ["1", "enter"])]:
+            with self.subTest(kind=kind):
+                row, sent = self.replay(kind, dialog)
+                self.assertEqual(row["result"], "PASS", row)
+                self.assertEqual(sent, keys)
+
+    def test_grok_passive_mode_label_allows_question(self):
+        row, keys = self.replay("grok", self.grok, idle=self.grok_idle)
+        self.assertEqual(row["result"], "PASS", row)
+        self.assertEqual(keys, ["1", "enter"])
+
+    def test_grok_mode_label_does_not_hide_confirmation(self):
+        for prompt in ("Approve", "Approve?", "Do you trust this workspace?", "Sign in", "Requesting permission for: pwd"):
+            with self.subTest(prompt=prompt):
+                row, keys = self.replay("grok", self.grok, idle=prompt + "\n" + self.grok_idle)
+                self.assertEqual(row["result"], "SKIP", row)
+                self.assertIn("no safe input", row["evidence"])
+                self.assertEqual(keys, [])
+
+    def test_esc_for_claude_at_five_second_boundary(self):
+        row, keys = self.replay("claude", "Which color?\n❯ 1. Red\n  2. Blue\nEsc to cancel", block=5, clear=5)
+        self.assertEqual(row["result"], "PASS", row)
+        self.assertEqual(keys, ["esc"])
+
+    def test_question_timing_and_notification_failures(self):
+        for kwargs in ({"block": 5.5}, {"alerts": 0}, {"alerts": 2}, {"duplicate": True}, {"clear": 5.5}):
+            with self.subTest(kwargs=kwargs):
+                row, _ = self.replay("agy", self.agy, **kwargs)
+                self.assertEqual(row["result"], "FAIL", row)
+
+    def test_plain_question_skips_without_answer(self):
+        row, keys = self.replay("codex", self.printed)
+        self.assertEqual(row["result"], "SKIP")
+        self.assertIn("without a waiting dialog", row["evidence"])
+        self.assertEqual(keys, [])
+
+    def test_never_answers_a_replacement_permission(self):
+        row, keys = self.replay("grok", self.grok, replacement="Requesting permission for: pwd\n" + self.grok)
+        self.assertNotEqual(row["result"], "PASS")
+        self.assertEqual(keys, [])
 
 
 class EndMeasurement(unittest.TestCase):

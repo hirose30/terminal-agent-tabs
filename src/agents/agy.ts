@@ -22,6 +22,11 @@ export const agy: Definition = {
 	resume: 'agy-conversation', args: { resume: '--conversation' }, readiness, titles: prefixTitles,
 	screens: [
 		{
+			id: 'question', priority: 50, region: 'footer',
+			all: [/\bnavigate\b/i, /\besc\s+skip\b/i],
+			outcome: { type: 'screen', state: 'blocked', message: 'Question asked', questionKeys: ['\r', '\x1b', '\x03', ...'0123456789'] }
+		},
+		{
 			id: 'approval', numbered: true, priority: 40, region: 'lines',
 			all: [/^>\s*\d+\.\s+\S/m, /↑\/↓ Navigate/, /Run this command\?|Requesting permission for:/, /esc to cancel/i],
 			outcome: { type: 'screen', state: 'blocked', message: 'Command approval requested.' }

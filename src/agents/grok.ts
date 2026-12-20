@@ -37,6 +37,12 @@ export const grok: Definition = {
 	],
 	screens: [
 		{
+			id: 'question', priority: 40, region: 'footer',
+			all: [/\b(?:esc|tab):scrollback\b/i, /\bshift\+x:dismiss\b/i],
+			// Esc opens scrollback and a digit can select without submitting.
+			outcome: { type: 'screen', state: 'blocked', message: 'Question asked', questionKeys: ['\r', '\x03', 'X', ...'0123456789'] }
+		},
+		{
 			id: 'permission', numbered: true, priority: 30, region: 'flat', withoutHooks: true,
 			all: [/\d+ \([●○]\) Yes, proceed/, /\d+ \([●○]\) No, reject/, /Tab:(?:next option|permission)/],
 			outcome: { type: 'screen', state: 'blocked', message: 'Tool permission requested' }
