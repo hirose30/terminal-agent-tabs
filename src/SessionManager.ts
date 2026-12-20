@@ -834,7 +834,11 @@ export class SessionManager {
 		dispatchHook(event, session, os.homedir(), notify, (activity, reply) => {
 			const wasBlocked = session?.agentActivity === 'blocked';
 			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
-				question: event.toolName === 'AskUserQuestion',
+				// Older payloads without text can only be guarded while the dialog is open.
+				question: event.toolName === 'AskUserQuestion' && !event.questionTexts?.length,
+				onBlocked: () => {
+					if (event.questionTexts?.length) this.plugin.outputMonitor.rememberQuestions(id, event.questionTexts);
+				},
 				permission: event.rawNotificationType === 'permission_prompt' });
 			// A question's PreToolUse signal has no accompanying notification.
 			if (activity === 'hook-blocked' && event.notificationType === 'agent_event'

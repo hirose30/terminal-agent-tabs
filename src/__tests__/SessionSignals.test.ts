@@ -1127,17 +1127,39 @@ it.each([100, 3000])('alerts once for a Claude question answered after %i ms and
 		vi.advanceTimersByTime(wait);
 	};
 	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tool_input: { questions: [{ question: 'Do you want to use Red or Blue?', header: 'Color',
+			options: [{ label: 'Red', description: 'Use Red' }, { label: 'Blue', description: 'Use Blue' }] }] },
 		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
-	draw('Do you want to change the color?\n❯ 1. Red\n  2. Blue\nEsc to cancel', delay);
+	draw('Do you want to use Red or Blue?\n❯ 1. Red\n  2. Blue\nEsc to cancel', delay);
 	expect(notifyTerminal).toHaveBeenCalledExactlyOnceWith('tab', 'action_needed', 'Question asked');
-	manager.writeToSession('tab', '1');
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\r');
 	manager.updateSessionActivity('tab', 'osc-working');
-	vi.advanceTimersByTime(3100 - delay);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	draw("⏺ Answered Claude's questions:\n  ⎿  · Do you want to use Red or Blue? → Red", 4500);
 	expect(notifyTerminal).toHaveBeenCalledOnce();
 	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'Notification', notification_type: 'permission_prompt',
-		tat_session_id: 'tab', tat_logged_at: 4100 }))!, notify);
+		tat_session_id: 'tab', tat_logged_at: Date.now() }))!, notify);
 	draw('Do you want to proceed?', 3000);
 	expect(notifyTerminal).toHaveBeenCalledTimes(2);
 	expect(notifyTerminal).toHaveBeenLastCalledWith('tab', 'action_needed', 'Do you want to proceed?');
+	monitor.destroy();
+});
+
+it('keeps an approval eligible when a stale Claude question hook is rejected', () => {
+	const { manager, notify, notifyTerminal } = tab();
+	const monitor = manager['plugin'].outputMonitor;
+	const alert = vi.fn();
+	monitor.onEvent((id, event) => {
+		if (manager.acceptOutput(id, event) && event.kind === 'action_needed') alert();
+	});
+	manager.writeToSession('tab', '1');
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tool_input: { questions: [{ question: 'Do you want to proceed?' }] },
+		tat_session_id: 'tab', tat_logged_at: 900 }))!, notify);
+	expect(notifyTerminal).not.toHaveBeenCalled();
+	monitor.feed('tab', 'Do you want to proceed?', { profile: 'claude', hooks: true });
+	vi.advanceTimersByTime(3000);
+	expect(alert).toHaveBeenCalledOnce();
 	monitor.destroy();
 });

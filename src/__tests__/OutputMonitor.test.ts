@@ -454,6 +454,28 @@ describe('OutputMonitor', () => {
 		});
 	});
 
+	it('filters only action lines for the last eight questions in the same tab', () => {
+		const events = vi.fn();
+		monitor.onEvent(events);
+		const draw = (id: string, line: string) => {
+			monitor.feed(id, line, { profile: 'generic' });
+			vi.advanceTimersByTime(3000);
+		};
+		monitor.rememberQuestions('a', [['Old'], ['Color', 'Red', 'Use Blue']]);
+		monitor.rememberQuestions('a', Array.from({ length: 7 }, (_, i) => ['Item ' + i]));
+		draw('a', 'Approve Color\nReject Red\nAllow Use Blue?\nDo you want to select Item 6?');
+		expect(events).not.toHaveBeenCalled();
+		draw('b', 'Approve Color');
+		expect(events).toHaveBeenCalledWith('b', expect.objectContaining({ kind: 'action_needed' }));
+		draw('a', 'Color task completed');
+		expect(events).toHaveBeenCalledWith('a', expect.objectContaining({ kind: 'task_complete' }));
+		draw('a', 'Approve Old');
+		expect(events).toHaveBeenCalledWith('a', expect.objectContaining({ kind: 'action_needed' }));
+		monitor.removeSession('a');
+		draw('a', 'Approve Color');
+		expect(events).toHaveBeenCalledTimes(4);
+	});
+
 	describe('removeSession()', () => {
 		it('clears last line for removed session', () => {
 			monitor.feed('s1', 'Hello\n');

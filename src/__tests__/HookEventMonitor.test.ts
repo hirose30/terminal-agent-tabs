@@ -164,6 +164,18 @@ describe('parseHookLine()', () => {
 		expect(event!.agentSessionId).toBe('abc');
 	});
 
+	it('groups question, header and option texts and skips empty or malformed entries', () => {
+		const event = parseHookLine(JSON.stringify({
+			hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+			tool_input: { questions: [
+				{ question: 'Choose?', header: 'Color', options: [{ label: 'Red', description: 'Use Red' }, { label: 'Blue' }] },
+				null, { question: 42, header: '  ', options: [null, {}] },
+				{ question: 'Continue?', options: 'invalid' }
+			] }
+		}));
+		expect(event?.questionTexts).toEqual([['Choose?', 'Color', 'Red', 'Use Red', 'Blue'], ['Continue?']]);
+	});
+
 	it('leaves toolName undefined when tool_name is absent', () => {
 		const event = parseHookLine(JSON.stringify({
 			hook: 'notification',

@@ -25,6 +25,8 @@ export interface HookEvent extends HookDetails {
 	rawNotificationType?: string;
 	/** tool_name from a PreToolUse payload (e.g. 'AskUserQuestion'), if present. */
 	toolName?: string;
+	/** One group per AskUserQuestion item, including its header and choices. */
+	questionTexts?: string[][];
 	/** Epoch milliseconds at relay receipt. Older relays omit this. */
 	loggedAtMs?: number;
 	lastAssistantMessage?: string;

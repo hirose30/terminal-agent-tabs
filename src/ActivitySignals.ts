@@ -46,10 +46,11 @@ export interface ActivityOptions {
 	hook?: boolean;
 	permission?: boolean;
 	question?: boolean;
+	onBlocked?: () => void;
 }
 
 export function applyActivity(session: Session, event: AgentActivityEvent,
-	{ source, reply, loggedAtMs, hook, permission, question }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
+	{ source, reply, loggedAtMs, hook, permission, question, onBlocked }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
 	// The trailing composer sample may run after a new prompt has been sent.
 	const composer = event === 'screen-idle' && session.capabilities?.hooks;
 	const sampled = !hook && (composer || event === 'screen-ready' || event === 'hook-stop');
@@ -94,6 +95,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		const shown = Math.min(at, session.pendingPrompt ?? at);
 		session.pendingPrompt = undefined;
 		if ((session.lastInputAt ?? -Infinity) > shown) return;
+		onBlocked?.();
 	} else if (hook || event === 'hook-stop') {
 		// An accepted picker can follow a buffered spinner. A Stop for
 		// that picker still applies while it owns the blocked state.

@@ -63,6 +63,7 @@ export class OutputMonitor {
 		getVisibleText?: () => string;
 	}> = new Map();
 
+	private readonly questions = new Map<string, string[][]>();
 	private listeners: Set<OutputEventCallback> = new Set();
 	private maxLastLines = 5;
 
@@ -151,12 +152,17 @@ export class OutputMonitor {
 		return this.sessionBuffers.get(sessionId)?.lastLine || '';
 	}
 
-	/** A hook question's text can outlive the dialog in the delayed action rules. */
+	/** The hook can arrive before the first terminal output or after the dialog was drawn. */
+	rememberQuestions(sessionId: string, groups: string[][]): void {
+		const previous = this.questions.get(sessionId) ?? [];
+		this.questions.set(sessionId, previous.concat(groups).slice(-8));
+	}
+
+	/** Fall back to clearing buffered lines for hooks with no question text. */
 	retireQuestion(sessionId: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
 		if (!buf) return;
 		buf.lastLines = [];
-		buf.lastNotifiedPattern = '';
 	}
 
 	/** A second approval can replace the first between two samples. */
@@ -183,6 +189,7 @@ export class OutputMonitor {
 		buf?.idleTimer?.();
 		buf?.sampleTimer?.();
 		this.sessionBuffers.delete(sessionId);
+		this.questions.delete(sessionId);
 	}
 
 	private checkPatterns(sessionId: string, settled: boolean, rendered?: string): void {
@@ -198,6 +205,11 @@ export class OutputMonitor {
 		const recent = buf.lastLines.join('\n');
 		const screen = rendered ?? (buf.getVisibleText ? text : recent);
 		const input = regions(agent.promptRegion?.(screen) ?? screen, recent);
+		const questions = this.questions.get(sessionId);
+		if (questions) {
+			input.recentActions = buf.lastLines.filter(line =>
+				!questions.some(group => group.some(text => line.includes(text)))).join('\n');
+		}
 		const rule = matchRule(agent.screens, input, buf.hooks);
 		const outcome = rule?.outcome;
 		if (rendered !== undefined && !(outcome?.type === 'screen' && outcome.state === 'working')) return;
@@ -251,6 +263,7 @@ export class OutputMonitor {
 			buf.sampleTimer?.();
 		}
 		this.sessionBuffers.clear();
+		this.questions.clear();
 		this.listeners.clear();
 	}
 }
