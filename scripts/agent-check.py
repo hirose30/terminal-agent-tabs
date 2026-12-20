@@ -30,9 +30,10 @@ KNOBS = {
     "grok": (12, TASK),
     "agy": (12, TASK),
 }
+# Grok labels its idle mode "always-approve". Keep standalone Approve controls guarded.
 STARTUP_GUARD = re.compile(
     r"\btrust(?:ed|ing)?\b|yes,? proceed|sign[ -]?in|log[ -]?in|authenticat|consent|"
-    r"(?<!/)\bpermissions?\b|\bapprove\b|accept (?:the )?terms|continue\?|\by/n\b|press enter|select an? (?:option|account)|"
+    r"(?<!/)\bpermissions?\b|(?<!always-)\bapprove\b|accept (?:the )?terms|continue\?|\by/n\b|press enter|select an? (?:option|account)|"
     r"do you want to|would you like to|allow .+\?|confirm\b|信頼|ログイン|同意",
     re.IGNORECASE,
 )

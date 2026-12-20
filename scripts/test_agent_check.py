@@ -16,9 +16,16 @@ Check = runpy.run_path(str(Path(__file__).with_name("agent-check.py")))["Check"]
 class QuestionDialog(unittest.TestCase):
     agy = "Question 1/1: Which color do you prefer?\n> 1. Red\n  2. Blue\n↑/↓ Navigate · enter Select · esc Skip\nesc to cancel"
     grok = "◆ Waiting for answers: Which color do you prefer?\n┃ 1 (○) Red\n┃ 2 (○) Blue\n┃ Enter:submit\nTab:next answer │ Esc:scrollback │ Shift+x:dismiss"
+    grok_idle = (
+        "Hooks loaded with 22 errors\nDeny rule ... isn't enforced\n"
+        "╭────────────────────────────────────────────────────╮\n"
+        "│ ❯                                                  │\n"
+        "╰──────────────── Grok 4.7 (high) · always-approve ──╯\n"
+        "Shift+Tab:mode  │  Ctrl+x:shortcuts         [unified]"
+    )
     printed = "Which color do you prefer, Red or Blue?\n› Ask Codex to do anything"
 
-    def replay(self, kind, dialog, block=1, alerts=1, clear=1, replacement=None, duplicate=False):
+    def replay(self, kind, dialog, block=1, alerts=1, clear=1, replacement=None, duplicate=False, idle="❯"):
         with TemporaryDirectory() as root:
             check = Check(SimpleNamespace(only="Q1", cwd=Path(root), slow=False, with_trial=False, json=None))
             check.sid = "tab"
@@ -45,7 +52,7 @@ class QuestionDialog(unittest.TestCase):
 
             def read():
                 if not check.call.called:
-                    return {"text": "❯", "agentActivity": "idle", "actionNeededCount": 2}
+                    return {"text": idle, "agentActivity": "idle", "actionNeededCount": 2}
                 answered = keys and keys[-1] in ("esc", "enter")
                 gone = answered and self.t - self.answered >= clear
                 state = "idle" if gone or dialog == self.printed else "blocked" if self.t >= block else "working"
@@ -67,6 +74,19 @@ class QuestionDialog(unittest.TestCase):
                 row, sent = self.replay(kind, dialog)
                 self.assertEqual(row["result"], "PASS", row)
                 self.assertEqual(sent, keys)
+
+    def test_grok_passive_mode_label_allows_question(self):
+        row, keys = self.replay("grok", self.grok, idle=self.grok_idle)
+        self.assertEqual(row["result"], "PASS", row)
+        self.assertEqual(keys, ["1", "enter"])
+
+    def test_grok_mode_label_does_not_hide_confirmation(self):
+        for prompt in ("Approve", "Approve?", "Do you trust this workspace?", "Sign in", "Requesting permission for: pwd"):
+            with self.subTest(prompt=prompt):
+                row, keys = self.replay("grok", self.grok, idle=prompt + "\n" + self.grok_idle)
+                self.assertEqual(row["result"], "SKIP", row)
+                self.assertIn("no safe input", row["evidence"])
+                self.assertEqual(keys, [])
 
     def test_esc_for_claude_at_five_second_boundary(self):
         row, keys = self.replay("claude", "Which color?\n❯ 1. Red\n  2. Blue\nEsc to cancel", block=5, clear=5)
