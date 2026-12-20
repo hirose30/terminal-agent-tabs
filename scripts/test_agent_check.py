@@ -58,6 +58,12 @@ class EndMeasurement(unittest.TestCase):
     def test_revises_provisional_end_after_late_output(self):
         self.assertEqual(self.replay("line 300", "line 300\nWorked for 5s", 5), (5, "FAIL"))
 
+    def test_approval_with_trust_footer(self):
+        frame = "line 300\n────\n>\n────\n"
+        for control in ["Approve?\ntrusted workspace", "Do you trust this workspace?"]:
+            with self.subTest(control=control):
+                self.assertEqual(self.replay(frame + control, frame + "? for shortcuts", 5), (5, "FAIL"))
+
     def test_grok_colon_cancel(self):
         frame = "line 300\n│ ❯     │\n╰── Grok ─╯\n"
         self.assertEqual(self.replay(frame + "Esc:cancel", frame + "Ctrl+x:shortcuts", 5), (5, "FAIL"))

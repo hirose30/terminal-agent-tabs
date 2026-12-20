@@ -21,7 +21,7 @@ An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within 
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
 
-Codex tabs show a task completion notification for each new final reply in the conversation file. If the file is unavailable, TAT uses a working-to-idle title change. Interrupting a turn with Esc suppresses its notification.
+Codex tabs show a task completion notification for each completed turn in the conversation file. A recorded interruption ends the turn silently. If the file is unavailable, TAT uses a working-to-idle title change and cannot tell whether the turn was interrupted.
 
 ### Keyboard
 
@@ -209,7 +209,7 @@ Example output (formatted):
 | `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for `none`. An idle title or the agy input footer followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. An in-turn blocked prompt or a Stop hook qualifies immediately. A recognized startup screen keeps this field null for every kind. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
 | `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
-| `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code or agy Stop, agy interruption, Codex completion, or Grok Stop, StopCancelled or StopFailure), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
+| `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code or agy Stop, agy interruption, Codex completion or interruption, or Grok Stop, StopCancelled or StopFailure), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
 | `cwd` | `string` | Directory the session was launched in. This is not updated when a shell `cd`s elsewhere. |
 | `title` | `string` | Tab title, without the activity marker. |
 | `createdAt` | `string` | ISO 8601 time the session was spawned. |

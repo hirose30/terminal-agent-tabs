@@ -2,6 +2,9 @@ import { appendFileSync, writeFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CodexRuntime } from '../agents/CodexRuntime';
+import type { Session } from '../types';
+import { parseCodexReply } from '../agents/CodexMessage';
 import { CodexCompletion } from '../agents/CodexCompletion';
 
 function line(ms: number, turnId?: string) {
@@ -9,6 +12,11 @@ function line(ms: number, turnId?: string) {
 		timestamp: new Date(ms).toISOString(), type: 'event_msg',
 		payload: { type: 'task_complete', turn_id: turnId, last_agent_message: 'reply ' + ms },
 	}) + '\n';
+}
+
+function aborted(ms: number, turnId: string) {
+	return JSON.stringify({ timestamp: new Date(ms).toISOString(), type: 'event_msg',
+		payload: { type: 'turn_aborted', reason: 'interrupted', turn_id: turnId } }) + '\n';
 }
 
 describe('Codex completion notifications', () => {
@@ -30,6 +38,16 @@ describe('Codex completion notifications', () => {
 			{ message: 'reply 1200', endedAt: 1200 }, { message: 'reply 1500', endedAt: 1500 }
 		]);
 		expect(await monitor.poll(file, 1700)).toEqual([]);
+	});
+
+	it('alerts on a message-less completion and retains the latest reply through an abort', async () => {
+		const rows = line(1100, 'A') + aborted(1200, 'B') + line(1300, 'C').replace('"reply 1300"', 'null');
+		appendFileSync(file, rows);
+		expect(await monitor.poll(file, 1400)).toEqual([
+			{ message: 'reply 1100', endedAt: 1100 }, { endedAt: 1200 },
+			{ message: 'Codex finished its turn.', endedAt: 1300 }
+		]);
+		expect(parseCodexReply(rows)?.text).toBe('reply 1100');
 	});
 
 	it('uses turn IDs when timestamps or reply text collide', async () => {
@@ -62,34 +80,28 @@ describe('Codex completion notifications', () => {
 		expect(await monitor.poll(file, 12100)).toEqual([]);
 	});
 
-	it('ignores Esc interruptions with or without a file and resets next turn', async () => {
+	it('ends silently on abort and cancels the missing-file fallback', async () => {
 		monitor.title(true, 1100);
-		monitor.input('\x1b');
 		monitor.title(false, 1300);
+		appendFileSync(file, aborted(1250, 'B'));
+		expect(await monitor.poll(file, 1400)).toEqual([{ endedAt: 1250 }]);
 		expect(await monitor.poll(undefined, 5000)).toEqual([]);
-		appendFileSync(file, line(1300));
-		expect(await monitor.poll(file, 5100)).toEqual([{ endedAt: 1300 }]);
-		monitor.title(true, 5200);
-		appendFileSync(file, line(5500));
-		expect(await monitor.poll(file, 5600)).toEqual([{ message: 'reply 5500', endedAt: 5500 }]);
 	});
 
 	it('alerts for late A but not interrupted B in the same poll', async () => {
 		monitor.title(true, 1100);
 		monitor.title(false, 1300);
 		monitor.title(true, 1500);
-		monitor.input('\x1b');
 		monitor.title(false, 1800);
-		appendFileSync(file, line(1200, 'A') + line(1750, 'B'));
+		appendFileSync(file, line(1200, 'A') + aborted(1750, 'B'));
 		expect(await monitor.poll(file, 2000)).toEqual([{ message: 'reply 1200', endedAt: 1200 }, { endedAt: 1750 }]);
 	});
 
 	it('keeps an interruption local when C starts before the rollout is read', async () => {
 		monitor.title(true, 1500);
-		monitor.input('\x1b');
 		monitor.title(false, 1800);
 		monitor.title(true, 2000);
-		appendFileSync(file, line(1750) + line(1200) + line(2200));
+		appendFileSync(file, aborted(1750, 'B') + line(1200) + line(2200));
 		expect(await monitor.poll(file, 2300)).toEqual([
 			{ endedAt: 1750 }, { message: 'reply 1200', endedAt: 1200 }, { message: 'reply 2200', endedAt: 2200 }
 		]);
@@ -100,38 +112,49 @@ describe('Codex completion notifications', () => {
 		expect((await monitor.poll(file, 1600)).map(row => row.message)).toEqual(['reply 1200', 'reply 1500']);
 	});
 
-	it.each(['before', 'after'])('ties Escape to submission B when A is polled %s Escape without idle', async order => {
+	it.each(['before', 'after'])('records B abort without a spinner when A is polled %s B', async order => {
+		monitor.title(true, 1100);
+		appendFileSync(file, line(1300, 'A'));
+		const rows = order === 'before' ? await monitor.poll(file, 1350) : [];
+		appendFileSync(file, aborted(1700, 'B'));
+		rows.push(...await monitor.poll(file, 1800));
+		expect(rows).toEqual([{ message: 'reply 1300', endedAt: 1300 }, { endedAt: 1700 }]);
+	});
+
+	it.each(['queued B', 'an approval'])('uses the rollout after Esc on %s', async scenario => {
+		const session = {} as Session;
+		const runtime = new CodexRuntime({ sessions: new Map(), complete: vi.fn(), changed: vi.fn(), save: vi.fn(), debug: vi.fn() });
+		runtime['codexCompletions'].set(session, monitor);
 		vi.useFakeTimers();
 		try {
-			monitor.title(true, 1100);
-			appendFileSync(file, line(1300, 'A'));
+			vi.setSystemTime(1100);
+			runtime.title(session, true);
 			vi.setSystemTime(1400);
-			monitor.input('\r');
-			monitor.title(true, 1500);
-			const rows = order === 'before' ? await monitor.poll(file, 1550) : [];
-			vi.setSystemTime(1600);
-			monitor.input('\x1b');
-			appendFileSync(file, line(1700, 'B'));
-			rows.push(...await monitor.poll(file, 1800));
-			expect(rows).toEqual([{ message: 'reply 1300', endedAt: 1300 }, { endedAt: 1700 }]);
+			if (scenario === 'queued B') runtime.input(session, 'B\r');
+			vi.setSystemTime(1800);
+			runtime.input(session, '\x1b');
+			if (scenario === 'queued B') {
+				appendFileSync(file, line(1600, 'A') + aborted(1810, 'B'));
+				expect(await monitor.poll(file, 2000)).toEqual([{ message: 'reply 1600', endedAt: 1600 }, { endedAt: 1810 }]);
+			} else {
+				// Declining a request resumes the same turn, with no intervening idle.
+				vi.setSystemTime(1820);
+				runtime.title(session, true);
+				appendFileSync(file, line(1900, 'A'));
+				expect(await monitor.poll(file, 2000)).toEqual([{ message: 'reply 1900', endedAt: 1900 }]);
+			}
 		} finally {
 			vi.useRealTimers();
 		}
 	});
 
-	it('bounds rollout and interruption history while retaining recent duplicate protection', async () => {
+	it('bounds rollout history and ignores repeated polls after 1000 turns', async () => {
 		for (let i = 0; i < 1000; i++) {
-			const start = 1100 + i * 10;
-			monitor.title(true, start);
-			monitor.input('\x1b');
-			monitor.title(false, start + 5);
-			appendFileSync(file, line(start + 4, String(i)));
-			if (i % 50 === 49) expect(await monitor.poll(file, start + 8)).toHaveLength(50);
+			appendFileSync(file, line(1100 + i, String(i)));
+			if (i % 50 === 49) expect(await monitor.poll(file, 2200)).toHaveLength(50);
 		}
-		appendFileSync(file, line(12000, '999'));
-		expect(await monitor.poll(file, 13000)).toEqual([]);
+		expect(await monitor.poll(file, 2300)).toEqual([]);
 		expect(monitor['seenTurns'].size).toBeLessThanOrEqual(256);
-		expect(monitor['interruptions'].length).toBeLessThanOrEqual(256);
 	});
 
 	it('does not replay evicted rows when a long rollout is truncated', async () => {
@@ -142,17 +165,8 @@ describe('Codex completion notifications', () => {
 		expect(await monitor.poll(file, 1800)).toEqual([{ message: 'reply 1700', endedAt: 1700 }]);
 	});
 
-	it('closes Escape on Enter before idle even if the next turn has no spinner', async () => {
-		vi.useFakeTimers();
-		try {
-			monitor.title(true, 1500);
-			monitor.input('\x1b');
-			vi.setSystemTime(1700);
-			monitor.input('\r');
-			appendFileSync(file, line(1800, 'next'));
-			expect(await monitor.poll(file, 1900)).toEqual([{ message: 'reply 1800', endedAt: 1800 }]);
-		} finally {
-			vi.useRealTimers();
-		}
+	it('alerts for the next completion after abort without a spinner', async () => {
+		appendFileSync(file, aborted(1600, 'B') + line(1800, 'next'));
+		expect(await monitor.poll(file, 1900)).toEqual([{ endedAt: 1600 }, { message: 'reply 1800', endedAt: 1800 }]);
 	});
 });

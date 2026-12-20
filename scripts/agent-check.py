@@ -79,7 +79,7 @@ def sample(screen, pattern=None):
 
 
 def turn_content(screen):
-    if approval_prompt(screen) or re.search(
+    if APPROVAL.search(screen) or PROTECTED.search(screen) or re.search(
             r"esc(?:\s+to|\s*:)\s*(?:interrupt|cancel)|ctrl\+c:\s*cancel|running (?:\d+ )?stop hooks?|\[stop\]", screen, re.I):
         return None
     lines = screen.splitlines()

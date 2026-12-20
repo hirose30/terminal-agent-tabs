@@ -107,17 +107,14 @@ describe('turn settlement', () => {
 		const event = parseHookLine(JSON.stringify({ hook: 'grok', tat_session_id: 'tab', tat_logged_at: 1000,
 			hook_event_name, lastAssistantMessage: 'answer' }));
 		if (!event) throw new Error('expected hook');
-		const send = () => dispatchHook(event, session, '/', notify, (activity, reply) =>
+		dispatchHook(event, session, '/', notify, (activity, reply) =>
 			applyActivity(session, activity, { hook: true, loggedAtMs: 1000, reply }, 'grok-stop-hook', changed));
-		send();
 		expect(session.agentActivity).toBe('idle');
 		expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 		expect(notify).toHaveBeenCalledTimes(hook_event_name === 'Stop' ? 1 : 0);
 		vi.advanceTimersByTime(220);
 		settlement.render('last frame');
-		send();
 		vi.advanceTimersByTime(1000);
-		send();
 		expect(changed).toHaveBeenCalledOnce();
 		expect(notify).toHaveBeenCalledTimes(hook_event_name === 'Stop' ? 1 : 0);
 	});

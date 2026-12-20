@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { HookEventMonitor, type HookEventCallback } from '../HookEventMonitor';
@@ -163,6 +163,36 @@ it('checks for agy Stop on the returning composer instead of waiting for the nex
 		monitor.destroy();
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
+		rmSync(dir, { recursive: true });
+	}
+});
+
+it('delivers appended Stops once and skips old rows on a hook log rewind', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'tat-rewind-'));
+	const file = join(dir, 'events.jsonl');
+	vi.stubGlobal('window', { setInterval, clearInterval });
+	const callback = vi.fn<HookEventCallback>();
+	const monitor = new HookEventMonitor({ pollIntervalMs: 60000, debugLogging: false, callback });
+	const row = (tat_logged_at: number, hook = 'Stop') => JSON.stringify({ hook, tat_logged_at }) + '\n';
+	try {
+		monitor.start(file);
+		writeFileSync(file, Array.from({ length: 300 }, (_, i) => row(i)).join(''));
+		await monitor.poll();
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledTimes(300);
+		appendFileSync(file, row(300, 'Notification'));
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledTimes(301);
+		writeFileSync(file, row(0) + row(300, 'Notification') + row(301));
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledTimes(302);
+		expect(callback.mock.lastCall?.[0].loggedAtMs).toBe(301);
+		appendFileSync(file, row(250));
+		await monitor.poll();
+		expect(callback.mock.lastCall?.[0].loggedAtMs).toBe(250);
+	} finally {
+		monitor.stop();
+		vi.unstubAllGlobals();
 		rmSync(dir, { recursive: true });
 	}
 });

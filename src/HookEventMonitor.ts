@@ -35,6 +35,8 @@ export type HookEventCallback = (event: HookEvent) => void;
 export class HookEventMonitor {
 	private timer: number | null = null;
 	private readOffset: number = 0;
+	private latestLoggedAt = -Infinity;
+	private rewind?: { size: number; through: number };
 	private pollInFlight: boolean = false;
 	private partialLine: string = '';
 	private filePath: string | null = null;
@@ -62,6 +64,8 @@ export class HookEventMonitor {
 		this.stop();
 
 		this.filePath = filePath;
+		this.latestLoggedAt = -Infinity;
+		this.rewind = undefined;
 		this.readOffset = 0;
 		this.partialLine = '';
 
@@ -109,6 +113,7 @@ export class HookEventMonitor {
 				throw error;
 			});
 			if (!stats) {
+				this.rewind = undefined;
 				this.readOffset = 0;
 				this.partialLine = '';
 				return;
@@ -120,11 +125,12 @@ export class HookEventMonitor {
 				return;
 			}
 
-			if (stats.size < this.readOffset) {
+			if (stats.size < (this.rewind?.size ?? this.readOffset)) {
+				this.rewind = stats.size ? { size: stats.size, through: this.latestLoggedAt } : undefined;
 				this.readOffset = 0;
 				this.partialLine = '';
 			}
-			const pendingBytes = stats.size - this.readOffset;
+			const pendingBytes = (this.rewind?.size ?? stats.size) - this.readOffset;
 			if (pendingBytes <= 0) return;
 
 			const maxReadBytes = 512 * 1024;
@@ -141,6 +147,7 @@ export class HookEventMonitor {
 				if (bytesRead > 0) {
 					this.readOffset += bytesRead;
 					this.consumeChunk(buffer.toString('utf8', 0, bytesRead));
+					if (this.readOffset === this.rewind?.size) this.rewind = undefined;
 				}
 			} finally {
 				await file.close();
@@ -186,6 +193,12 @@ export class HookEventMonitor {
 				console.debug('[TerminalAgentTabs] invalid hook event json:', line);
 			}
 			return;
+		}
+		// Only truncation can replay consumed lines. Ordinary appends can
+		// deliver distinct hooks out of order or in the same millisecond.
+		if (event.loggedAtMs !== undefined) {
+			if (this.rewind && event.loggedAtMs <= this.rewind.through) return;
+			this.latestLoggedAt = Math.max(this.latestLoggedAt, event.loggedAtMs);
 		}
 		this.callback(event);
 	}

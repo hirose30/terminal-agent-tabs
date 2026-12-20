@@ -73,7 +73,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 |------|--------------|
 | `agents/rules.ts` | `AgentRules.test.ts` covers precedence, captured screens, hooks-off replay, prompt sampling and notification delay. |
 | `agents/hooks.ts`, `agents/resume.ts` | `AgentLaunch.test.ts` covers launch flags, environment isolation, hook routing, resume arguments and capture overrides. |
-| `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers immediate title and Stop transitions, interrupts, redraw caps, newer prompts, duplicate records and teardown. |
+| `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers immediate title and Stop transitions, interrupts, redraw caps, newer prompts and teardown. |
 | `agents/AgyAgent.ts` | `AgyAgent.test.ts` covers hook installation and relay isolation, Stop reasons, approval and interruption screens, per-tab UUID persistence and 300-line `agy-transcript` replies. Public API and CLI tests cover required agy `resumeId`, readiness and submission. |
 | `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind including Grok and agy executables, paths, IDs and wrappers, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
@@ -85,7 +85,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
 | `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths. ManagedHooks and SettingsMigration tests cover the default-on switch, disabled launches and existing files. |
-| `HookEventMonitor.ts`, `agents/ClaudeHooks.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing |
+| `HookEventMonitor.ts`, `agents/ClaudeHooks.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing. AgentRules tests cover cursor replay after truncation |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts`, `agents/CodexMessage.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `agents/CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
@@ -93,7 +93,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `agents/GrokAgent.ts` | `GrokAgent.test.ts` covers titles, UUID and workspace checks, managed hook isolation, relay routing, permission requests, silent cancellations and failures, 300-line and clipped answers. Grok uses `assign-id`, supports readiness, submission and Stop waits, and adds `grok-stop-hook` to `PublicReply.source`. |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 | `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
-| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, Esc, fallback and duplicate suppression |
+| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, fallback and duplicate suppression |
 | `SessionManager.ts` | `SessionSignals.test.ts` covers input, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
 
 Tests live in `src/__tests__/`. Use manual UAT for views, plugin lifecycle and real terminal sessions.
@@ -134,8 +134,8 @@ The real end is the last screen change through the input box, confirmed by
 three seconds of quiet with `line 300` visible. The check ignores up to two
 non-empty footer rows below the input box so usage and shortcut refreshes
 do not move the end. If no prompt matches below `line 300` near the bottom,
-it compares the entire screen. Visible cancel, interrupt, running stop hooks or
-approval controls prevent end confirmation. A later meaningful change restarts
+it compares the entire screen. Visible cancel, interrupt, approval or trust prompts
+and running stop hooks prevent end confirmation. A later meaningful change restarts
 the quiet period. C3 still requires the first settled wait at or after the end.
 
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted

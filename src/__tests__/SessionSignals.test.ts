@@ -77,7 +77,6 @@ it('records delayed Stop A once without finishing B', () => {
 	vi.advanceTimersByTime(10);
 	manager.updateSessionActivity('tab', 'osc-working');
 	stop(990);
-	stop(990);
 	vi.runAllTimers();
 	expect(session.agentActivity).toBe('working');
 	expect(session.lastTurnEndedAt?.getTime()).toBe(990);
@@ -235,7 +234,7 @@ it('does not apply A’s Stop cap to B’s idle or subsequent redraw', () => {
 	expect(session.settlement?.settled(session.agentActivityChangedAt!.getTime(), Date.now())).toBe(true);
 });
 
-it('preserves A’s delayed completion across B’s approval and Stop replay', () => {
+it('preserves A’s delayed completion across B’s approval', () => {
 	const { manager, session, stop, notify } = tab();
 	manager.updateSessionActivity('tab', 'osc-idle');
 	vi.advanceTimersByTime(100);
@@ -244,7 +243,6 @@ it('preserves A’s delayed completion across B’s approval and Stop replay', (
 	stop(1000);
 	vi.advanceTimersByTime(10);
 	manager.updateSessionActivity('tab', 'hook-blocked');
-	stop(1000);
 	vi.runAllTimers();
 	expect(session.agentActivity).toBe('blocked');
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
@@ -318,7 +316,6 @@ it('records delayed A while B’s newer Stop is already recorded without replaci
 	manager.updateSessionActivity('tab', 'osc-working');
 	vi.advanceTimersByTime(300);
 	stop(1600);
-	stop(1000);
 	stop(1000);
 	expect(session.lastReply?.endedAt).toBe(new Date(1600).toISOString());
 	expect(session.agentActivity).toBe('idle');
@@ -434,7 +431,6 @@ it('alerts once for delayed A after B ended without rolling back the latest end'
 	stop(1600);
 	vi.advanceTimersByTime(500);
 	stop(1000);
-	stop(1000);
 	expect(notify).toHaveBeenCalledTimes(2);
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1600);
 });
@@ -473,13 +469,14 @@ it('keeps the agy interrupt time and alerts once for an earlier Stop on the firs
 	const event = parseHookLine(JSON.stringify({ hook: 'agy', hookEventName: 'Stop', tat_session_id: 'tab',
 		tat_logged_at: 900, conversationId: '12345678-1234-1234-1234-123456789abc', terminationReason: 'NO_TOOL_CALL' }));
 	manager.applyHook('tab', event!, notify);
-	manager.applyHook('tab', event!, notify);
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 	expect(notify).toHaveBeenCalledOnce();
 });
 
 it.each(['Stop', 'idle title'])('keeps Claude working across a delayed permission until %s', end => {
 	const { manager, session, notify, stop } = tab();
+	vi.setSystemTime(1100);
+	manager.writeToSession('tab', '1');
 	vi.setSystemTime(1200);
 	manager.updateSessionActivity('tab', 'osc-working');
 	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'Notification', notification_type: 'permission_prompt',
@@ -515,26 +512,72 @@ it('delivers delayed agy Stop A without replacing the newer conversation B', () 
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 });
 
-it('bounds hook replay memory and still accepts unseen older Stops', () => {
+it('delivers distinct hook rows at equal times without session history', () => {
 	const { session, stop, notify } = tab();
 	for (let i = 1; i <= 1000; i++) stop(2 * i);
 	stop(1999);
 	stop(1999);
-	stop(2000);
-	expect(notify).toHaveBeenCalledTimes(1001);
-	expect(session.seenStops!.size).toBeLessThanOrEqual(256);
+	expect(notify).toHaveBeenCalledTimes(1002);
+	expect(session).not.toHaveProperty('seenStops');
 });
 
-it('compares Claude permissions with work even after an ambiguous idle title', () => {
-	const { manager, session } = tab();
-	vi.setSystemTime(1200);
+it('keeps AskUserQuestion blocked across buffered spinner and star titles', () => {
+	const { manager, session, notify } = tab();
+	vi.setSystemTime(1010);
 	manager.updateSessionActivity('tab', 'osc-working');
-	vi.setSystemTime(1400);
 	manager.updateSessionActivity('tab', 'osc-idle');
-	manager.updateSessionActivity('tab', 'hook-blocked', { loggedAtMs: 1000, hook: true });
-	expect(session.agentActivity).toBe('idle');
-	manager.updateSessionActivity('tab', 'hook-blocked', { loggedAtMs: 1300, hook: true });
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
 	expect(session.agentActivity).toBe('blocked');
+	expect(notify).not.toHaveBeenCalled();
+	manager.updateSessionActivity('tab', 'osc-working');
+	expect(session.agentActivity).toBe('blocked');
+	manager.updateSessionActivity('tab', 'osc-idle');
+	expect(session.agentActivity).toBe('blocked');
+});
+
+it.each(['\x1b', '\r', 'pasted text'])('leaves Claude idle after %j before permission polling', input => {
+	const { manager, session, notify } = tab();
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.setSystemTime(1300);
+	manager.writeToSession('tab', input);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'Notification', notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	expect(notify).toHaveBeenCalledOnce();
+	expect(session.agentActivity).toBe('idle');
+});
+
+it('does not treat focus reporting or same-time input as later user input', () => {
+	const { manager, session } = tab();
+	manager.writeToSession('tab', 'text');
+	vi.setSystemTime(1100);
+	manager.writeToSession('tab', '\x1b[I');
+	manager.writeToSession('tab', '\x1b[O');
+	manager.updateSessionActivity('tab', 'hook-blocked', { loggedAtMs: 1000, hook: true });
+	expect(session.agentActivity).toBe('blocked');
+});
+
+it('keeps Grok working after input predating the permission poll', () => {
+	const { manager, session, notify } = tab('grok');
+	vi.setSystemTime(1300);
+	manager.writeToSession('tab', '1');
+	vi.setSystemTime(1400);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.setSystemTime(1500);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'grok', hook_event_name: 'Notification',
+		notification_type: 'permission_prompt', tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	expect(notify).toHaveBeenCalledOnce();
+	expect(session.agentActivity).toBe('working');
+});
+
+it('ignores an agy forced ask frame answered before sampling', () => {
+	const { session, manager } = tab('agy');
+	session.settlement?.render('Run this command?');
+	vi.setSystemTime(1100);
+	manager.writeToSession('tab', '1');
+	const event = screenActivity(session, { kind: 'action_needed', agentActivity: 'blocked', message: 'approval' });
+	if (event) manager.updateSessionActivity('tab', event);
+	expect(session.agentActivity).toBe('working');
 });
 
 it('lets Stop clear a Claude digit approval despite the later star title', () => {
@@ -625,4 +668,48 @@ it('orders Grok submission and cancellation from the same poll behind a buffered
 	expect(session.agentActivity).toBe('idle');
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 	expect(notify).not.toHaveBeenCalled();
+});
+
+it('lets a Stop after a picker supersede a buffered spinner', () => {
+	const { manager, session, stop } = tab();
+	vi.setSystemTime(1500);
+	manager.updateSessionActivity('tab', 'osc-working');
+	manager.updateSessionActivity('tab', 'hook-blocked', { hook: true, loggedAtMs: 1000 });
+	stop(1400);
+	expect(session.agentActivity).toBe('idle');
+});
+
+it.each(['claude', 'grok'] as const)('holds a polled %s permission through trailing titles until input', kind => {
+	const { manager, session, notify } = tab(kind);
+	const hook = kind === 'grok' ? { hook: 'grok', hook_event_name: 'Notification' } : { hook: 'Notification' };
+	vi.setSystemTime(1010);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ ...hook, notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	vi.setSystemTime(1020);
+	manager.updateSessionActivity('tab', 'osc-working');
+	expect(session.agentActivity).toBe('blocked');
+	vi.setSystemTime(1040);
+	manager.updateSessionActivity('tab', kind === 'grok' ? 'osc-clear-idle' : 'osc-idle');
+	expect(session.agentActivity).toBe('blocked');
+	manager.writeToSession('tab', '1');
+	manager.updateSessionActivity('tab', 'osc-working');
+	expect(session.agentActivity).toBe('working');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('keeps a busy Grok title after Enter answers a permission before polling', () => {
+	const { manager, session, notify } = tab('grok');
+	vi.setSystemTime(980);
+	manager.updateSessionActivity('tab', 'osc-blocked');
+	vi.setSystemTime(1200);
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\r');
+	vi.setSystemTime(1220);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.setSystemTime(1500);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'grok', hook_event_name: 'Notification',
+		notification_type: 'permission_prompt', tat_session_id: 'tab', tat_logged_at: 1050 }))!, notify);
+	expect(session.agentActivity).toBe('working');
+	expect(session.agentSignalChangedAtMs).toBe(1220);
+	expect(notify).toHaveBeenCalledOnce();
 });

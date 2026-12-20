@@ -39,7 +39,6 @@ export class CodexRuntime implements AgentRuntime {
 	}
 
 	input(session: Session, data: string): void {
-		if (!session.startupScreen) this.codexCompletions.get(session)?.input(data);
 		const pending = this.pendingCaptures.get(session);
 		if (pending && data.includes('\r')) pending.launch.enterMs ??= Date.now();
 	}

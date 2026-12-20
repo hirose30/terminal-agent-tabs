@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs';
-import { remember, REPLAY_LIMIT } from './RecentCompletions';
-import { parseCodexCompletion } from './CodexMessage';
+import { remember } from './RecentCompletions';
+import { parseCodexResult } from './CodexMessage';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const FALLBACK_MS = 2500;
@@ -14,8 +14,6 @@ export class CodexCompletion {
 	private working = false;
 	private startedAt = -Infinity;
 	private idleAt?: number;
-	private interruptions: { start: number; end: number }[] = [];
-
 	private readonly seenTurns = new Set<string | number>();
 
 	constructor(private replayThrough: number) {}
@@ -24,34 +22,11 @@ export class CodexCompletion {
 		if (working === this.working) return;
 		this.working = working;
 		if (working) {
-			this.endInterruption(now);
 			this.startedAt = now;
 			this.idleAt = undefined;
-		} else if (this.interruptionIndex(this.startedAt) < 0) {
+		} else {
 			this.idleAt = now;
 		}
-	}
-
-	input(data: string): void {
-		if (data === '\x1b' && this.working && this.interruptionIndex(this.startedAt) < 0) {
-			this.interruptions.push({ start: this.startedAt, end: Infinity });
-			if (this.interruptions.length > REPLAY_LIMIT) this.interruptions.shift();
-		} else if (data.includes('\r') && data !== '\x1b\r') {
-			// A second submission can share the first one's continuous spinner.
-			// An earlier rollout row must neither consume Esc nor clear working.
-			const now = Date.now();
-			this.endInterruption(now);
-			if (this.working) this.startedAt = now;
-		}
-	}
-
-	private endInterruption(now: number): void {
-		const last = this.interruptions[this.interruptions.length - 1];
-		if (last?.end === Infinity) last.end = now;
-	}
-
-	private interruptionIndex(at: number): number {
-		return this.interruptions.findIndex(({ start, end }) => start <= at && at < end);
 	}
 
 	async poll(file: string | undefined, now: number): Promise<{ message?: string; endedAt: number }[]> {
@@ -65,11 +40,9 @@ export class CodexCompletion {
 		}
 		const messages = [];
 		for (const row of rows) {
-			if (!row.includes('task_complete')) continue;
-			const completion = parseCodexCompletion(row);
-			if (!completion) continue;
-			const { reply, turnId } = completion;
-			const ended = Date.parse(reply.endedAt);
+			const result = parseCodexResult(row);
+			if (!result) continue;
+			const { endedAt: ended, turnId, aborted, text } = result;
 			const key = turnId || ended;
 			if (ended <= this.replayThrough || this.seenTurns.has(key)) continue;
 			remember(this.seenTurns, key);
@@ -78,9 +51,8 @@ export class CodexCompletion {
 				this.idleAt = undefined;
 				this.working = false;
 			}
-			const interrupted = this.interruptionIndex(ended);
-			if (interrupted >= 0) this.interruptions.splice(interrupted, 1);
-			messages.push({ message: interrupted >= 0 ? undefined : reply.text.slice(0, 200), endedAt: ended });
+			const message = aborted ? undefined : text?.slice(0, 200) ?? 'Codex finished its turn.';
+			messages.push({ message, endedAt: ended });
 		}
 		return messages;
 	}

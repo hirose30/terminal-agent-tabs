@@ -10,7 +10,11 @@ import type { Session } from './types';
 export function screenActivity(session: Session, event: OutputEvent, pollHooks?: () => void): AgentActivityEvent | undefined {
 	if (session.startupScreen) return;
 	const hooks = session.capabilities?.hooks;
-	if (event.kind === 'action_needed' && event.agentActivity === 'blocked') return 'screen-blocked';
+	if (event.kind === 'action_needed' && event.agentActivity === 'blocked') {
+		// Managed forced asks are sampled from the rendered prompt.
+		if (hooks && (session.lastInputAt ?? 0) > (session.settlement?.changedAt ?? Infinity)) return;
+		return 'screen-blocked';
+	}
 	if (event.kind === 'activity_update') {
 		if (session.agentActivity !== 'blocked' || session.titleState === 'blocked') return;
 		return hooks ? 'hook-working' : 'screen-unblocked';
@@ -58,7 +62,13 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	// A poll can deliver older evidence. Keep the completion above, but
 	// never let it override newer work (including uninterrupted spinners).
 	const previous = session.observedAt ?? -Infinity;
-	if (at < previous && (hook || event === 'hook-stop')) return;
+	// Only later input can answer a blocking hook. Buffered titles can arrive on either side of the poll.
+	if (event === 'hook-blocked') {
+		if ((session.lastInputAt ?? -Infinity) > at) return;
+	} else if (at < previous && (hook || event === 'hook-stop')) return;
+	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
+		&& (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt) return;
+	session.blockedByHookAt = event === 'hook-blocked' ? at : undefined;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {
 		session.runtime?.title(session, event === 'osc-working');
 	}

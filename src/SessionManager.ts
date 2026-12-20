@@ -782,6 +782,8 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
+				// xterm also writes focus reports when a tab gains or loses focus.
+				if (data && data !== '\x1b[I' && data !== '\x1b[O') session.lastInputAt = Date.now();
 				// A hooks-off working frame can supersede the pre-submit idle title.
 				if (!session.capabilities?.hooks && session.titleState === 'idle' && !session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
 					session.titleState = undefined;
