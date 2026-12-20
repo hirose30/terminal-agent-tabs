@@ -77,15 +77,20 @@ export async function readAgyReply(home: string, hook: AgyHook, endedAt: Date, f
 // Hook polling can trail the screen. A delayed invocation must not hide a
 // newer approval. A delayed Stop can still supply the previous turn's reply.
 export function handleAgyHook(
-	session: Pick<Session, 'conversation' | 'status' | 'createdAt' | 'agentActivityChangedAt' | 'lastTurnEndedAt'>,
+	session: Pick<Session, 'conversation' | 'status' | 'createdAt' | 'observedAt' | 'lastTurnEndedAt'>,
 	hook: AgyHook, loggedAtMs: number, home: string,
 	update: (event: 'hook-working' | 'hook-stop') => void
 ): boolean {
 	const state = session.conversation;
 	if (!state || session.status !== 'running' || loggedAtMs < session.createdAt.getTime()) return false;
+	// Delivery of an older completion is independent of conversation capture.
+	if (loggedAtMs < (state.observedAt ?? -Infinity)) {
+		if (hook.event === 'Stop') update('hook-stop');
+		return hook.complete;
+	}
 	const late = session.lastTurnEndedAt && loggedAtMs < session.lastTurnEndedAt.getTime();
 	if (late && hook.event !== 'Stop') return false;
-	if (late && state.id && state.id !== hook.id) return hook.complete;
+	state.observedAt = loggedAtMs;
 	if (state.id !== hook.id) {
 		state.id = hook.id;
 		state.onCaptured(hook.id);
@@ -94,7 +99,7 @@ export function handleAgyHook(
 	}
 	if (hook.event === 'PreInvocation') {
 		state.firstStep = hook.firstStep;
-		if (!session.agentActivityChangedAt || loggedAtMs >= session.agentActivityChangedAt.getTime()) update('hook-working');
+		if (loggedAtMs >= (session.observedAt ?? -Infinity)) update('hook-working');
 	}
 	if (hook.event !== 'Stop') return false;
 	if (hook.complete && (!late || !state.reply)) state.reply = readAgyReply(home, hook, new Date(loggedAtMs), state.firstStep);

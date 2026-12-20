@@ -27,7 +27,7 @@ export interface HookStrategy {
 	parse: (payload: Record<string, unknown>, common: Partial<HookEvent>, type: string, message: string, source: string) => HookEvent | null;
 	preTool?: (name?: string) => AgentActivityEvent | null;
 	apply?: (session: Session, event: HookEvent, home: string, update: (activity: AgentActivityEvent) => void) => boolean;
-	rejectStale?: boolean;
+	reportsSubmission?: boolean;
 }
 
 export interface RuntimeHost {

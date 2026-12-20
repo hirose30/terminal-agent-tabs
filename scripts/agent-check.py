@@ -1,8 +1,8 @@
 """Black-box Terminal Agent Tabs checks. Use only with a dedicated test vault.
 
 Measure the real end from the last change through the input box. Ignore up to
-two non-empty footer rows below it unless they contain activity controls. Without a matching
-prompt below line 300 near the bottom, compare the entire screen.
+two non-empty footer rows below it. Without a matching prompt below line 300
+near the bottom, compare the entire screen. Activity controls prevent confirmation.
 """
 
 import argparse
@@ -79,16 +79,15 @@ def sample(screen, pattern=None):
 
 
 def turn_content(screen):
+    if approval_prompt(screen) or re.search(
+            r"esc(?:\s+to|\s*:)\s*(?:interrupt|cancel)|ctrl\+c:\s*cancel|running (?:\d+ )?stop hooks?|\[stop\]", screen, re.I):
+        return None
     lines = screen.splitlines()
     for i in range(len(lines) - 1, -1, -1):
         if INPUT.match(lines[i]):
             end = i + 1
             if end < len(lines) and re.fullmatch(r"\s*─{3,}\s*", lines[end]):
                 end += 1
-            footer = "\n".join(lines[end:])
-            if approval_prompt(footer) or re.search(
-                    r"esc to (?:interrupt|cancel)|ctrl\+c:\s*cancel|running (?:\d+ )?stop hooks?|\[stop\]", footer, re.I):
-                return screen
             if (sum(bool(line.strip()) for line in lines[end:]) <= 2
                     and any(line.strip() == EXPECTED[-1] for line in lines[:i])):
                 return "\n".join(lines[:end])
@@ -350,8 +349,9 @@ class Check:
             screen = self.read()["text"]
             content = turn_content(screen)
             if content != previous:
-                previous, changed = content, now()
-            if end is None and now() - changed >= 3 and re.search(r"(?m)^\s*line 300\s*$", screen):
+                previous, changed, end = content, now(), None
+                blocked_after_end = False
+            if content is not None and end is None and now() - changed >= 3 and re.search(r"(?m)^\s*line 300\s*$", screen):
                 # The quiet window confirms the last change without delaying the end.
                 end = changed - start
                 log(f"Stable final line +{end:.2f}s")

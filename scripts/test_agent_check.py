@@ -10,7 +10,7 @@ Check = runpy.run_path(str(Path(__file__).with_name("agent-check.py")))["Check"]
 
 
 class EndMeasurement(unittest.TestCase):
-    def replay(self, first, last):
+    def replay(self, first, last, change=2):
         check = Check(SimpleNamespace(only="C3", slow=False))
         check.sid = "tab"
 
@@ -22,7 +22,7 @@ class EndMeasurement(unittest.TestCase):
         def screen():
             if self.t < 1:
                 return {"text": "line 299"}
-            return {"text": first if self.t < 2 else last}
+            return {"text": first if self.t < change else last}
 
         check.read = screen
         check.sessions = lambda: {"tab": {"agentActivity": "working" if self.t < 1.5 else "idle", "title": ""}}
@@ -49,6 +49,18 @@ class EndMeasurement(unittest.TestCase):
         for control in ["esc to cancel", "Esc to interrupt", "Ctrl+c:cancel", "Running 5 stop hooks…", "Approve?"]:
             with self.subTest(control=control):
                 self.assertEqual(self.replay(frame + control, frame + "? for shortcuts"), (2, "FAIL"))
+
+    def test_long_running_control_cannot_confirm_end(self):
+        frame = "line 300\n────\n>\n────\n"
+        self.assertEqual(self.replay(frame + "esc to cancel", frame + "? for shortcuts", 5), (5, "FAIL"))
+        self.assertEqual(self.replay(frame + "esc to cancel", frame + "esc to cancel"), (None, "FAIL"))
+
+    def test_revises_provisional_end_after_late_output(self):
+        self.assertEqual(self.replay("line 300", "line 300\nWorked for 5s", 5), (5, "FAIL"))
+
+    def test_grok_colon_cancel(self):
+        frame = "line 300\n│ ❯     │\n╰── Grok ─╯\n"
+        self.assertEqual(self.replay(frame + "Esc:cancel", frame + "Ctrl+x:shortcuts", 5), (5, "FAIL"))
 
     def test_old_prompt_above_answer_does_not_mask_output(self):
         partial = "❯ print 300 lines\nline 299"

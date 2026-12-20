@@ -90,7 +90,7 @@ export interface Session {
 	settlement?: import('./TurnSettlement').TurnSettlement;
 	startupScreen?: string;
 	titleState?: AgentActivityState;
-	/** Includes repeated spinner frames even when the sidebar state stays the same. */
+	/** Latest evidence that can supersede a delayed hook, including continuous Claude spinners. */
 	observedAt?: number;
 	seenStops?: Set<number>;
 	readiness?: import('./AgentReadiness').Readiness;
@@ -102,6 +102,7 @@ export interface Session {
 	lastTurnEndedAt?: Date | null;
 	conversation?: {
 		id?: string;
+		observedAt?: number;
 		firstStep?: number;
 		onCaptured: (id: string) => void;
 		reply?: Promise<import('./PublicApi').PublicReply | null>;

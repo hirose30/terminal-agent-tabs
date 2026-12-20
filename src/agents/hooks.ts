@@ -1,3 +1,4 @@
+import { remember } from './RecentCompletions';
 import { agents, definitions } from './index';
 import type { HookEvent } from '../HookEventMonitor';
 import type { Session, ClaudeCodeTabsSettings, CliProfile } from '../types';
@@ -78,6 +79,6 @@ export function dispatchHook(event: HookEvent, session: Session | undefined, hom
 	const at = event.notificationType === 'task_complete' && !notificationOnly(session) ? event.loggedAtMs : undefined;
 	if (at !== undefined && session?.seenStops?.has(at)) return;
 	if (!routeHook(event, session, home, update)) return;
-	if (session && at !== undefined) (session.seenStops ??= new Set()).add(at);
+	if (session && at !== undefined) remember(session.seenStops ??= new Set(), at);
 	notify();
 }

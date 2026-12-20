@@ -14,7 +14,7 @@ export const grok: Definition = {
 	settle: { settleMs: 450, maxSettleMs: 1800 },
 	reply: 'grok-stop-hook', stopLogging: true,
 	hooks: {
-		parse: grokHookEvent, rejectStale: true,
+		parse: grokHookEvent, reportsSubmission: true,
 		managed: {
 			file: home => path.join(grokHome(home), 'hooks', 'terminal-agent-tabs.json'),
 			config: grokHookConfig, ownership: { owner: grokHookConfig._managedBy, conflict: 'Unmanaged Grok hook file' },

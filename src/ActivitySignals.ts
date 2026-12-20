@@ -36,7 +36,9 @@ export interface ActivityOptions {
 
 export function applyActivity(session: Session, event: AgentActivityEvent,
 	{ source, reply, loggedAtMs, hook }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
-	const at = loggedAtMs ?? Date.now();
+	// The trailing composer sample may run after a new prompt has been sent.
+	const sampled = !hook && (event === 'screen-ready' || event === 'hook-stop');
+	const at = loggedAtMs ?? (sampled ? session.settlement?.changedAt : undefined) ?? Date.now();
 	const observed = source !== 'default';
 	const titleIdle = event === 'osc-idle' || event === 'osc-clear-idle';
 	if (observed && !hook && event.startsWith('osc-')) {
@@ -55,18 +57,18 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 
 	// A poll can deliver older evidence. Keep the completion above, but
 	// never let it override newer work (including uninterrupted spinners).
-	const previous = session.observedAt ?? session.agentActivityChangedAt?.getTime() ?? -Infinity;
-	if (at < previous && (event === 'hook-stop' || agents[session.agentKind].hooks?.rejectStale)) return;
+	const previous = session.observedAt ?? -Infinity;
+	if (at < previous && (hook || event === 'hook-stop')) return;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {
 		session.runtime?.title(session, event === 'osc-working');
 	}
 	if (observed) {
 		session.readiness = nextReadyTime(session.agentKind, session.readiness, event, at);
-		// Losing an approval prompt resumes the same invocation. It isn't
-		// evidence of a new turn after an as-yet unread Stop.
-		if (event !== 'user-input' && event !== 'screen-ready' && (event !== 'hook-working' || hook)) {
-			session.observedAt = Math.max(previous, at);
-		}
+		// A star title may accompany a permission prompt. When submissions
+		// are logged, their relay time orders hooks even if a spinner buffered.
+		const spinner = event === 'osc-working' && !agents[session.agentKind].hooks?.reportsSubmission;
+		if (hook || spinner || event === 'osc-clear-idle' || event === 'screen-working'
+			|| event.endsWith('-blocked') || event === 'hook-stop') session.observedAt = at;
 	}
 	const next = nextAgentActivity(session.agentActivity, event);
 	if (session.agentActivity === next) return;

@@ -1,4 +1,5 @@
 import { promises as fs } from 'fs';
+import { remember, REPLAY_LIMIT } from './RecentCompletions';
 import { parseCodexCompletion } from './CodexMessage';
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -9,6 +10,7 @@ const FALLBACK_MS = 2500;
 export class CodexCompletion {
 	private file?: string;
 	private offset = 0;
+	private latestEnd = -Infinity;
 	private working = false;
 	private startedAt = -Infinity;
 	private idleAt?: number;
@@ -25,28 +27,31 @@ export class CodexCompletion {
 			this.endInterruption(now);
 			this.startedAt = now;
 			this.idleAt = undefined;
-		} else if (!this.interrupted(this.startedAt)) {
+		} else if (this.interruptionIndex(this.startedAt) < 0) {
 			this.idleAt = now;
 		}
 	}
 
 	input(data: string): void {
-		if (data === '\x1b' && this.working && !this.interrupted(this.startedAt)) {
+		if (data === '\x1b' && this.working && this.interruptionIndex(this.startedAt) < 0) {
 			this.interruptions.push({ start: this.startedAt, end: Infinity });
-		} else if (data.includes('\r') && !this.working) {
-			this.endInterruption(Date.now());
+			if (this.interruptions.length > REPLAY_LIMIT) this.interruptions.shift();
+		} else if (data.includes('\r') && data !== '\x1b\r') {
+			// A second submission can share the first one's continuous spinner.
+			// An earlier rollout row must neither consume Esc nor clear working.
+			const now = Date.now();
+			this.endInterruption(now);
+			if (this.working) this.startedAt = now;
 		}
 	}
 
-	// A rollout poll may span several turns. Escape belongs only to the
-	// working interval in which it was pressed, even after another start.
 	private endInterruption(now: number): void {
 		const last = this.interruptions[this.interruptions.length - 1];
 		if (last?.end === Infinity) last.end = now;
 	}
 
-	private interrupted(at: number): boolean {
-		return this.interruptions.some(({ start, end }) => start <= at && at < end);
+	private interruptionIndex(at: number): number {
+		return this.interruptions.findIndex(({ start, end }) => start <= at && at < end);
 	}
 
 	async poll(file: string | undefined, now: number): Promise<{ message?: string; endedAt: number }[]> {
@@ -67,12 +72,15 @@ export class CodexCompletion {
 			const ended = Date.parse(reply.endedAt);
 			const key = turnId || ended;
 			if (ended <= this.replayThrough || this.seenTurns.has(key)) continue;
-			this.seenTurns.add(key);
+			remember(this.seenTurns, key);
+			this.latestEnd = Math.max(this.latestEnd, ended);
 			if (ended >= this.startedAt) {
 				this.idleAt = undefined;
 				this.working = false;
 			}
-			messages.push({ message: this.interrupted(ended) ? undefined : reply.text.slice(0, 200), endedAt: ended });
+			const interrupted = this.interruptionIndex(ended);
+			if (interrupted >= 0) this.interruptions.splice(interrupted, 1);
+			messages.push({ message: interrupted >= 0 ? undefined : reply.text.slice(0, 200), endedAt: ended });
 		}
 		return messages;
 	}
@@ -80,6 +88,9 @@ export class CodexCompletion {
 	private async appended(file: string): Promise<string[]> {
 		const { size } = await fs.stat(file);
 		if (file !== this.file || size < this.offset) {
+			// A rewind can replay more than the bounded identity cache holds.
+			// Ordinary appends still accept out-of-order completions.
+			this.replayThrough = Math.max(this.replayThrough, this.latestEnd);
 			this.offset = 0;
 			this.file = file;
 		}

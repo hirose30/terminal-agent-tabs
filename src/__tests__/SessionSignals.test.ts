@@ -477,3 +477,152 @@ it('keeps the agy interrupt time and alerts once for an earlier Stop on the firs
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
 	expect(notify).toHaveBeenCalledOnce();
 });
+
+it.each(['Stop', 'idle title'])('keeps Claude working across a delayed permission until %s', end => {
+	const { manager, session, notify, stop } = tab();
+	vi.setSystemTime(1200);
+	manager.updateSessionActivity('tab', 'osc-working');
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'Notification', notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	expect(notify).toHaveBeenCalledOnce();
+	expect(session.agentActivity).toBe('working');
+	stop(end === 'Stop' ? 1200 : 1150);
+	if (end === 'idle title') manager.updateSessionActivity('tab', 'osc-idle');
+	expect(session.agentActivity).toBe('idle');
+	expect(notify).toHaveBeenCalledTimes(2);
+});
+
+it('delivers delayed agy Stop A without replacing the newer conversation B', () => {
+	const { manager, session, notify } = tab('agy');
+	const onCaptured = vi.fn();
+	const id = '12345678-1234-1234-1234-123456789abc';
+	session.createdAt = new Date(0);
+	session.conversation = { onCaptured };
+	const send = (hookEventName: string, conversationId: string, tat_logged_at: number) =>
+		manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'agy', hookEventName, conversationId,
+			tat_session_id: 'tab', tat_logged_at, initialNumSteps: 17, terminationReason: 'NO_TOOL_CALL' }))!, notify);
+	vi.setSystemTime(1600);
+	send('PreInvocation', id, 1500);
+	const reply = Promise.resolve(null);
+	session.conversation.reply = reply;
+	send('Stop', id.replace('abc', 'def'), 1000);
+	expect(notify).toHaveBeenCalledOnce();
+	expect(session.conversation.id).toBe(id);
+	expect(session.conversation.firstStep).toBe(17);
+	expect(session.conversation.reply).toBe(reply);
+	expect(onCaptured).toHaveBeenCalledOnce();
+	expect(session.agentActivity).toBe('working');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
+});
+
+it('bounds hook replay memory and still accepts unseen older Stops', () => {
+	const { session, stop, notify } = tab();
+	for (let i = 1; i <= 1000; i++) stop(2 * i);
+	stop(1999);
+	stop(1999);
+	stop(2000);
+	expect(notify).toHaveBeenCalledTimes(1001);
+	expect(session.seenStops!.size).toBeLessThanOrEqual(256);
+});
+
+it('compares Claude permissions with work even after an ambiguous idle title', () => {
+	const { manager, session } = tab();
+	vi.setSystemTime(1200);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.setSystemTime(1400);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	manager.updateSessionActivity('tab', 'hook-blocked', { loggedAtMs: 1000, hook: true });
+	expect(session.agentActivity).toBe('idle');
+	manager.updateSessionActivity('tab', 'hook-blocked', { loggedAtMs: 1300, hook: true });
+	expect(session.agentActivity).toBe('blocked');
+});
+
+it('lets Stop clear a Claude digit approval despite the later star title', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.updateSessionActivity('tab', 'hook-blocked', { hook: true, loggedAtMs: 1000 });
+	manager.writeToSession('tab', '1');
+	vi.setSystemTime(2020);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	expect(session.agentActivity).toBe('blocked');
+	stop(2000);
+	expect(session.agentActivity).toBe('idle');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it.each(['Notification', 'StopCancelled', 'StopFailure'])('keeps Grok %s across a buffered spinner', hook_event_name => {
+	const { manager, session, notify } = tab('grok');
+	vi.setSystemTime(1010);
+	manager.updateSessionActivity('tab', 'osc-working');
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'grok', tat_session_id: 'tab', hook_event_name,
+		notification_type: 'permission_prompt', tat_logged_at: 1000 }))!, notify);
+	expect(session.agentActivity).toBe(hook_event_name === 'Notification' ? 'blocked' : 'idle');
+	expect(notify).toHaveBeenCalledTimes(hook_event_name === 'Notification' ? 1 : 0);
+});
+
+it.each(['interrupted', 'idle'] as const)('uses agy render time for a delayed %s sample before PreInvocation', screen => {
+	const { manager, session, notify } = tab('agy');
+	session.createdAt = new Date(0);
+	session.conversation = { onCaptured: vi.fn() };
+	if (screen === 'idle') session.agentActivity = 'unknown';
+	vi.setSystemTime(2010);
+	session.settlement!.render(screen);
+	vi.setSystemTime(2150);
+	manager.writeToSession('tab', 'next\r');
+	vi.setSystemTime(2260);
+	const event = screenActivity(session, { kind: 'screen', screen });
+	manager.updateSessionActivity('tab', event!);
+	expect(session.agentActivityChangedAt?.getTime()).toBe(2010);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'agy', hookEventName: 'PreInvocation',
+		tat_session_id: 'tab', tat_logged_at: 2200, initialNumSteps: 4,
+		conversationId: '12345678-1234-1234-1234-123456789abc' }))!, notify);
+	expect(session.agentActivity).toBe('working');
+	expect(session.agentActivityChangedAt?.getTime()).toBe(2200);
+	expect(session.conversation.firstStep).toBe(4);
+	expect(session.lastTurnEndedAt?.getTime()).toBe(screen === 'interrupted' ? 2010 : undefined);
+});
+
+it('never reads a delayed agy Stop against the next invocation’s step boundary', () => {
+	const { manager, session, notify } = tab('agy');
+	session.createdAt = new Date(0);
+	session.conversation = { onCaptured: vi.fn() };
+	for (const [hookEventName, tat_logged_at, initialNumSteps] of [
+		['PreInvocation', 1100, 0], ['PreInvocation', 2100, 4], ['Stop', 2000, 0]
+	]) {
+		manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'agy', hookEventName, tat_logged_at,
+			tat_session_id: 'tab', initialNumSteps, terminationReason: 'NO_TOOL_CALL',
+			conversationId: '12345678-1234-1234-1234-123456789abc' }))!, notify);
+	}
+	expect(session.conversation.reply).toBeUndefined();
+	expect(session.conversation.firstStep).toBe(4);
+	expect(session.agentActivity).toBe('working');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(2000);
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('lets agy PreInvocation override a later initial composer', () => {
+	const { manager, session, notify } = tab('agy');
+	session.createdAt = new Date(0);
+	session.conversation = { onCaptured: vi.fn() };
+	session.agentActivity = 'unknown';
+	session.settlement!.render('composer');
+	manager.updateSessionActivity('tab', 'screen-ready');
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'agy', hookEventName: 'PreInvocation',
+		tat_session_id: 'tab', tat_logged_at: 950, initialNumSteps: 4,
+		conversationId: '12345678-1234-1234-1234-123456789abc' }))!, notify);
+	expect(session.agentActivity).toBe('working');
+	expect(session.agentActivityChangedAt?.getTime()).toBe(950);
+});
+
+it('orders Grok submission and cancellation from the same poll behind a buffered first spinner', () => {
+	const { manager, session, notify } = tab('grok');
+	session.agentActivity = 'idle';
+	vi.setSystemTime(1010);
+	manager.updateSessionActivity('tab', 'osc-working');
+	for (const [hook_event_name, tat_logged_at] of [['UserPromptSubmit', 900], ['StopCancelled', 1000]]) {
+		manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'grok', tat_session_id: 'tab',
+			hook_event_name, tat_logged_at }))!, notify);
+	}
+	expect(session.agentActivity).toBe('idle');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
+	expect(notify).not.toHaveBeenCalled();
+});

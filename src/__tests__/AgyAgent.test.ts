@@ -82,7 +82,7 @@ describe('agy hooks', () => {
 
 	it('captures the id once, ignores stale work and clears cancellations silently', () => {
 		const onCaptured = vi.fn();
-		const session = { conversation: { onCaptured }, createdAt: new Date(10), agentActivityChangedAt: new Date(30), status: 'running' as const };
+		const session = { conversation: { onCaptured }, createdAt: new Date(10), observedAt: 30, status: 'running' as const };
 		const update = vi.fn();
 		const hook = { id, event: 'PreInvocation' as const, complete: false };
 		handleAgyHook(session, hook, 5, '/unused', update);

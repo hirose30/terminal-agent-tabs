@@ -1,7 +1,7 @@
-import { appendFileSync, mkdtempSync, rmSync } from 'fs';
+import { appendFileSync, writeFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodexCompletion } from '../agents/CodexCompletion';
 
 function line(ms: number, turnId?: string) {
@@ -98,5 +98,61 @@ describe('Codex completion notifications', () => {
 	it('alerts for both distinct turns in a single rollout poll', async () => {
 		appendFileSync(file, line(1200) + line(1200) + line(1500));
 		expect((await monitor.poll(file, 1600)).map(row => row.message)).toEqual(['reply 1200', 'reply 1500']);
+	});
+
+	it.each(['before', 'after'])('ties Escape to submission B when A is polled %s Escape without idle', async order => {
+		vi.useFakeTimers();
+		try {
+			monitor.title(true, 1100);
+			appendFileSync(file, line(1300, 'A'));
+			vi.setSystemTime(1400);
+			monitor.input('\r');
+			monitor.title(true, 1500);
+			const rows = order === 'before' ? await monitor.poll(file, 1550) : [];
+			vi.setSystemTime(1600);
+			monitor.input('\x1b');
+			appendFileSync(file, line(1700, 'B'));
+			rows.push(...await monitor.poll(file, 1800));
+			expect(rows).toEqual([{ message: 'reply 1300', endedAt: 1300 }, { endedAt: 1700 }]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('bounds rollout and interruption history while retaining recent duplicate protection', async () => {
+		for (let i = 0; i < 1000; i++) {
+			const start = 1100 + i * 10;
+			monitor.title(true, start);
+			monitor.input('\x1b');
+			monitor.title(false, start + 5);
+			appendFileSync(file, line(start + 4, String(i)));
+			if (i % 50 === 49) expect(await monitor.poll(file, start + 8)).toHaveLength(50);
+		}
+		appendFileSync(file, line(12000, '999'));
+		expect(await monitor.poll(file, 13000)).toEqual([]);
+		expect(monitor['seenTurns'].size).toBeLessThanOrEqual(256);
+		expect(monitor['interruptions'].length).toBeLessThanOrEqual(256);
+	});
+
+	it('does not replay evicted rows when a long rollout is truncated', async () => {
+		const rows = Array.from({ length: 400 }, (_, i) => line(1100 + i, String(i)));
+		appendFileSync(file, rows.join(''));
+		expect(await monitor.poll(file, 1600)).toHaveLength(400);
+		writeFileSync(file, rows.slice(0, 300).join('') + line(1700, 'new'));
+		expect(await monitor.poll(file, 1800)).toEqual([{ message: 'reply 1700', endedAt: 1700 }]);
+	});
+
+	it('closes Escape on Enter before idle even if the next turn has no spinner', async () => {
+		vi.useFakeTimers();
+		try {
+			monitor.title(true, 1500);
+			monitor.input('\x1b');
+			vi.setSystemTime(1700);
+			monitor.input('\r');
+			appendFileSync(file, line(1800, 'next'));
+			expect(await monitor.poll(file, 1900)).toEqual([{ message: 'reply 1800', endedAt: 1800 }]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
