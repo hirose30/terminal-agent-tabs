@@ -144,7 +144,10 @@ def safe(screen):
     )
 
 
-class LateSend(Exception):
+TIMING = ("S1", "S2", "C3")
+
+
+class TimingGap(Exception):
     """The timed prompt needs a fresh tab and a new observation window."""
 
 
@@ -161,7 +164,7 @@ class Check:
 
     def judge(self, key, passed, evidence):
         prior = self.rows.get(key)
-        if prior and key in ("S1", "S2", "C3") and prior["result"] == "SKIP":
+        if prior and key in TIMING and prior["result"] == "SKIP":
             return
         status = "PASS" if passed else "FAIL"
         if prior and key in ("C1", "K1"):
@@ -170,7 +173,7 @@ class Check:
                 status = "FAIL"
         self.result(key, status, evidence)
 
-    def call(self, action, *, measure_send=False, **flags):
+    def call(self, action, *, timed=False, **flags):
         args = ["obsidian-cli", f"vault={self.a.vault}", "terminal-agent-tabs:" + action]
         args.extend(k if v is True else f"{k}={v}" for k, v in flags.items())
         timed_out = False
@@ -185,7 +188,9 @@ class Check:
             ).stdout
         except subprocess.TimeoutExpired as exc:
             log(action, "timed out, killed")
-            timed_out = measure_send
+            if timed and action != "send":
+                raise TimingGap(f"{action} timed out") from exc
+            timed_out = timed
             raw = exc.stdout or b""
         for line in raw.splitlines():
             try:
@@ -200,8 +205,8 @@ class Check:
             return {"_timed_out": True}
         raise RuntimeError(action + " returned no JSON: " + raw[:120].decode(errors="replace"))
 
-    def sessions(self):
-        return {s["sessionId"]: s for s in require(self.call("list"))["sessions"]}
+    def sessions(self, *, timed=False):
+        return {s["sessionId"]: s for s in require(self.call("list", timed=timed))["sessions"]}
 
     def close(self, sid, caller=CALLER):
         for attempt in range(2):
@@ -241,8 +246,8 @@ class Check:
                     if key not in before and s.get("openedBy") == CALLER:
                         self.close(key)
 
-    def read(self):
-        return require(self.call("read", id=self.sid))
+    def read(self, *, timed=False):
+        return require(self.call("read", id=self.sid, timed=timed))
 
     def startup(self, r, *, check_c1=False):
         screen = self.read()["text"]
@@ -323,12 +328,20 @@ class Check:
 
     def regular(self):
         try:
-            return self.regular_attempt(retry=False)
-        except LateSend:
-            log("Timed send hung, retrying once in a fresh tab")
-            return self.regular_attempt(retry=True)
+            return self.regular_attempt()
+        except TimingGap as exc:
+            log(str(exc), "retrying once in a fresh tab")
+            return self.regular_attempt(str(exc))
 
-    def regular_attempt(self, retry):
+    def timing_gap(self, first, reason):
+        if not first:
+            raise TimingGap(reason)
+        evidence = f"{reason} twice" if first == reason else f"first: {first}, retry: {reason}"
+        for key in TIMING:
+            self.result(key, "SKIP", evidence)
+        return evidence
+
+    def regular_attempt(self, first_gap=None):
         folder = self.a.cwd or self.a.root / "work"
         if folder.is_symlink():
             raise RuntimeError("refusing a symlink as the working folder")
@@ -344,15 +357,11 @@ class Check:
             if self.ids.intersection({"S1", "S2", "C2", "C3", "C4"}) or (
                 "S5" in self.ids and self.a.slow
             ):
-                measure = bool(self.ids.intersection({"S1", "S2", "C3"}))
-                sent = self.call("send", caller=CALLER, id=self.sid, text=PROMPT, measure_send=measure)
+                measure = bool(self.ids.intersection(TIMING))
+                sent = self.call("send", caller=CALLER, id=self.sid, text=PROMPT, timed=measure)
                 late = sent.get("_timed_out")
-                if late and not retry:
-                    raise LateSend
                 if late:
-                    reason = "send timed out twice, observation started too late"
-                    for key in ("S1", "S2", "C3"):
-                        self.result(key, "SKIP", reason)
+                    reason = self.timing_gap(first_gap, "send timed out")
                     if "ok" not in sent:
                         return reason
                 self.judge(
@@ -362,10 +371,18 @@ class Check:
                 )
                 if not sent.get("sentAt") or not sent.get("ok"):
                     return "send failed: " + code(sent)
-                if not ((measure and not late) or self.ids.intersection({"S4", "C4", "C5"})
-                        or (self.a.slow and "S5" in self.ids)):
+                need_end = self.ids.intersection({"S4", "C4", "C5"}) or (self.a.slow and "S5" in self.ids)
+                if not ((measure and not late) or need_end):
                     return
-                if not self.turn(sent["sentAt"]):
+                try:
+                    end = self.turn(sent["sentAt"])
+                except TimingGap as exc:
+                    reason = self.timing_gap(first_gap, str(exc))
+                    if not need_end:
+                        return reason
+                    # Keep observing the same turn for independent checks only.
+                    end = self.turn(sent["sentAt"])
+                if not end:
                     return "no confirmed screen end"
             if not self.ids.intersection({"S4", "C5"}):
                 return
@@ -386,14 +403,20 @@ class Check:
         w = {}
         blocked_after_end = False
         log("Polling from", sent)
+        timed = bool(self.ids.intersection(TIMING) - self.rows.keys())
+        last_list = None
         for _ in ticks(180):
-            s = self.sessions()[self.sid]
-            t = now() - start
+            s = self.sessions(timed=timed)[self.sid]
+            observed = now()
+            if timed and last_list is not None and observed - last_list > 2:
+                raise TimingGap(f"list observation gap {observed - last_list:.3f}s")
+            last_list = observed
+            t = observed - start
             state = s["agentActivity"]
             if not changes or changes[-1][1] != state:
                 changes.append((t, state))
                 log(f"+{t:.2f}s", state, s["title"][:55])
-            screen = self.read()["text"]
+            screen = self.read(timed=timed)["text"]
             content = turn_content(screen)
             if content != previous:
                 previous, changed, end = content, now(), None
@@ -405,7 +428,7 @@ class Check:
             # Snapshot wait without blocking the next list/read pair. Retain the
             # first settlement so a later idle sample cannot hide an early one.
             if "C3" in self.ids and "C3" not in self.rows and wait is None:
-                w = self.call("wait", id=self.sid, since=sent, timeout=0)
+                w = self.call("wait", id=self.sid, since=sent, timeout=0, timed=timed)
                 if w.get("settled") or not w.get("ok"):
                     wait = (now() - start, w)
             if end is not None and state == "blocked":

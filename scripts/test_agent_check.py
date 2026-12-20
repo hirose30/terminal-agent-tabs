@@ -1,5 +1,6 @@
 """Replay agent-check's screen measurements without invoking Obsidian."""
 
+import json
 import runpy
 import subprocess
 from tempfile import TemporaryDirectory
@@ -22,13 +23,13 @@ class EndMeasurement(unittest.TestCase):
                 self.t = i * 0.5
                 yield
 
-        def screen():
+        def screen(*, timed):
             if self.t < 1:
                 return {"text": "line 299"}
             return {"text": first if self.t < change else last}
 
         check.read = screen
-        check.sessions = lambda: {"tab": {"agentActivity": "working" if self.t < 1.5 else "idle", "title": ""}}
+        check.sessions = lambda *, timed: {"tab": {"agentActivity": "working" if self.t < 1.5 else "idle", "title": ""}}
         check.call = lambda *args, **kwargs: {"ok": True, "settled": self.t >= 1.5, "agentActivity": "idle"}
         self.t = 0
         with patch.dict(Check.turn.__globals__, now=lambda: self.t, ticks=ticks,
@@ -93,6 +94,95 @@ class EndMeasurement(unittest.TestCase):
         for suffix in ["", "\n────\n❯\n────\n  ◆ccpr|10%\n  ⏵⏵ auto mode on"]:
             self.assertEqual(self.replay("line 300" + suffix, "line 300\nWorked for 7s · done" + suffix),
                              (2, "FAIL"))
+
+
+class TimedTurn(unittest.TestCase):
+    def replay(self, attempts, reply=False):
+        with TemporaryDirectory() as root:
+            only = "S1,S2,C3,C2,K1" + (",C4" if reply else "")
+            check = Check(SimpleNamespace(only=only, slow=False, with_trial=False,
+                                          json=None, cwd=Path(root), vault="tat-uat", profile="claude"))
+            check.startup = Mock(return_value=(True, "", "❯"))
+            lifecycle = []
+            sid = None
+            elapsed = 0
+            polling = False
+            stalled = set()
+
+            def ticks(seconds):
+                nonlocal elapsed
+                for i in range(16):
+                    elapsed = i * 0.5
+                    if i and isinstance(attempts[sid], float):
+                        elapsed += attempts[sid] - 0.5
+                    yield
+
+            def run(args, **kwargs):
+                nonlocal sid, polling, elapsed
+                action = args[2].split(":")[-1]
+                result = {"ok": True}
+                if action == "new":
+                    sid = len(lifecycle) // 2
+                    lifecycle.append(("open", sid))
+                    result["session"] = {"sessionId": str(sid)}
+                elif action == "close":
+                    lifecycle.append(("close", sid))
+                    polling = False
+                    result["closed"] = True
+                elif action == "send":
+                    elapsed = 0
+                    polling = True
+                    result.update(submitted=True, sentAt="1970-01-01T00:00:00Z")
+                elif action == "list":
+                    state = "working" if polling and elapsed < 1 else "idle"
+                    result["sessions"] = [{"sessionId": str(sid), "agentKind": "claude",
+                                           "title": "", "agentActivity": state}]
+                elif action == "read":
+                    result["text"] = "line 299" if elapsed < 1 else "line 300"
+                elif action == "wait":
+                    result.update(settled=elapsed >= 1, agentActivity="idle")
+                elif action == "reply":
+                    result["text"] = "\n".join(f"line {i}" for i in range(1, 301))
+                else:
+                    self.fail(action)
+                raw = json.dumps(result).encode()
+                if polling and sid not in stalled and attempts[sid] in (action, action + "-empty"):
+                    stalled.add(sid)
+                    raise subprocess.TimeoutExpired(action, 10, output=raw if attempts[sid] == action else b"")
+                return SimpleNamespace(stdout=raw)
+
+            with patch.object(subprocess, "run", side_effect=run), patch("builtins.print"), \
+                    patch.dict(Check.call.__globals__, now=lambda: elapsed, ticks=ticks,
+                               time=SimpleNamespace(time=lambda: 0), log=lambda *args: None):
+                self.assertEqual(check.run(), 0)
+            self.assertEqual(lifecycle, [(event, i) for i in range(len(attempts)) for event in ("open", "close")])
+            self.assertEqual(check.rows["C2"]["result"], "PASS")
+            if reply:
+                self.assertEqual(check.rows["C4"]["result"], "PASS")
+            return [check.rows[key] for key in ("S1", "S2", "C3")]
+
+    def test_fresh_retry_after_list_hang(self):
+        for stall in ("list", "list-empty", "read", "wait", 2.01):
+            with self.subTest(stall=stall):
+                for row in self.replay([stall, None]):
+                    self.assertEqual(row["result"], "PASS")
+
+    def test_second_stall_skips_timing(self):
+        for stalls, reason in [(["list", "list"], "list timed out"), (["send", "read-empty"], "read timed out"),
+                               (["wait", 2.01], "gap"), ([2.01, "send"], "send timed out")]:
+            with self.subTest(stalls=stalls):
+                for row in self.replay(stalls):
+                    self.assertEqual(row["result"], "SKIP")
+                    self.assertIn(reason, row["evidence"])
+
+    def test_second_list_hang_keeps_reply_check_on_retry_tab(self):
+        for row in self.replay(["list", "list-empty"], reply=True):
+            self.assertEqual(row["result"], "SKIP")
+            self.assertIn("list timed out twice", row["evidence"])
+
+    def test_two_second_gap_is_allowed(self):
+        for row in self.replay([2.0]):
+            self.assertEqual(row["result"], "PASS")
 
 
 class SendTimeout(unittest.TestCase):
