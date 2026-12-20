@@ -2,6 +2,57 @@
 
 All notable changes to Terminal Agent Tabs are documented here.
 
+## 1.5.0 - 2026-12-20
+
+### Added
+
+- **Grok and agy tabs.** TAT recognizes Grok and Antigravity CLI (`agy`).
+  Their tabs show working, waiting for you and idle, alert when a turn
+  finishes, return the last answer through `reply`, and reopen the same
+  conversation when Obsidian restores the tab.
+- **Managed hooks for Grok and agy.** On first launch TAT writes
+  `~/.grok/hooks/terminal-agent-tabs.json` and adds a `terminal-agent-tabs`
+  entry to `~/.gemini/config/hooks.json`. The hooks do nothing outside TAT
+  tabs. Turn off "Install managed hooks" under Agent hook notifications to
+  stop TAT from writing them; Grok and agy tabs then follow the screen only,
+  and `reply` returns `reply_unavailable`.
+- **Codex completion alerts.** Codex tabs alert once for each finished
+  turn, read from the conversation file. A turn you interrupt ends without
+  an alert.
+- **Startup screens.** While an agent shows an announcement or a trust
+  prompt at startup, `send` refuses the tab and `new ... ready` keeps
+  waiting, for Claude Code, Codex, Grok and agy.
+- **Question dialogs.** When Grok or agy asks you a multiple-choice
+  question, the tab shows "waiting for you" and alerts once until you
+  answer. Claude Code's questions now alert as well.
+- **`actionNeededCount` in `read`.** The CLI `read` command reports how
+  many "action needed" alerts the tab has raised.
+
+### Changed
+
+- A tab's state changes as soon as the agent reports the end of a turn.
+  `wait since=` also waits until the screen stops changing, so a `read`
+  right after it sees the whole answer.
+- Only keys that answer a prompt clear a "waiting for you" state: Enter,
+  Esc, Ctrl-C, typed or pasted text, or a number in a menu. Arrow keys and
+  Tab no longer do.
+- `agentKind` can be `grok` or `agy`. Within API version 1, enum values
+  may be added; see "Stability" in the README.
+
+### Fixed
+
+- Claude Code tabs no longer stay in "waiting for you" after you decline a
+  permission with a number key, or press Esc before TAT reads the
+  notification.
+- A permission notification that arrives after you have already answered
+  no longer turns a working tab back to "waiting for you".
+- After the shared hook log is trimmed or fails to rotate, old
+  notifications are not shown again.
+- Codex tabs saved without a conversation ID (tabs from earlier versions
+  can lack one) no longer all reopen the newest conversation in their
+  folder. They show Codex's session picker; the conversation you pick, or
+  a new one, is remembered for the next restore.
+
 ## 1.4.0 - 2026-12-20
 
 ### Added
