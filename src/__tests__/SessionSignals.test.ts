@@ -5,7 +5,7 @@ import { TurnSettlement } from '../TurnSettlement';
 import { agents } from '../agents';
 import { launchCapabilities } from '../agents/hooks';
 import { DEFAULT_SETTINGS, type Session } from '../types';
-import type { HookEvent } from '../HookEventMonitor';
+import { parseHookLine, type HookEvent } from '../HookEventMonitor';
 
 vi.mock('obsidian', () => ({ Notice: class {} }));
 vi.mock('../ManagedHooks', () => ({ prepareManagedHooks: vi.fn(() => ({ env: {} })) }));
@@ -45,9 +45,9 @@ it.each(['\x1b\r','\r','/status\r'])('keeps pending idle and Stop through %j', i
 	expect(notify).toHaveBeenCalledOnce();
 });
 
-it('restores readiness after startup Enter with no fresh title', () => {
+it('restores readiness after startup Enter with an unchanged observed idle title', () => {
 	const { manager, session } = tab();
-	session.titleState = undefined;
+	manager.updateSessionActivity('tab', 'osc-idle');
 	session.startupScreen = 'Confirmation: folder trust';
 	session.agentActivity = 'blocked';
 	manager.writeToSession('tab', '\r');
@@ -185,4 +185,136 @@ it('extends the Claude quiet interval for a real change above the footer', () =>
 	expect(session.agentActivity).toBe('working');
 	vi.advanceTimersByTime(1);
 	expect(session.agentActivity).toBe('idle');
+});
+
+it('ignores a polled Grok UserPromptSubmit after its idle title without Stop logging', () => {
+	const { manager, session, notify } = tab('grok');
+	session.capabilities = launchCapabilities('grok', { ...DEFAULT_SETTINGS, hookLogStopEnabled: false });
+	session.agentActivity = 'idle';
+	session.titleState = 'idle';
+	manager.writeToSession('tab', 'quick\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(100);
+	manager.updateSessionActivity('tab', 'osc-clear-idle');
+	vi.advanceTimersByTime(10);
+	const submit = parseHookLine(JSON.stringify({ hook: 'grok', hook_event_name: 'UserPromptSubmit',
+		tat_session_id: 'tab', tat_logged_at: 1050 }));
+	if (!submit) throw new Error('missing submission');
+	manager.applyHook('tab', submit, notify);
+	vi.advanceTimersByTime(439);
+	expect(session.agentActivity).toBe('working');
+	vi.advanceTimersByTime(1);
+	expect(session.agentActivity).toBe('idle');
+	expect(session.agentActivityChangedAt?.getTime()).toBe(1550);
+	expect(notify).not.toHaveBeenCalled();
+});
+
+it('does not apply A’s Stop cap to B’s pending idle or subsequent redraw', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.advanceTimersByTime(300);
+	manager.writeToSession('tab', 'B\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(1150);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.advanceTimersByTime(10);
+	stop(1000);
+	vi.advanceTimersByTime(40);
+	expect(session.agentActivity).toBe('working');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
+	expect(notify).toHaveBeenCalledOnce();
+	vi.advanceTimersByTime(100);
+	session.settlement?.render('last line of B');
+	vi.advanceTimersByTime(249);
+	expect(session.agentActivity).toBe('working');
+	vi.advanceTimersByTime(1);
+	expect(session.agentActivity).toBe('idle');
+});
+
+it('preserves A’s delayed completion across B’s approval and Stop replay', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.advanceTimersByTime(100);
+	manager.writeToSession('tab', 'B\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	stop(1000);
+	vi.advanceTimersByTime(10);
+	manager.updateSessionActivity('tab', 'hook-blocked');
+	stop(1000);
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('blocked');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
+	expect(session.lastReply?.endedAt).toBe(new Date(1000).toISOString());
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it.each(['unknown','working'] as const)('waits for positive readiness after dismissal into %s', state => {
+	const { manager, session } = tab();
+	session.startupScreen = 'Confirmation: folder trust';
+	session.agentActivity = 'blocked';
+	session.titleState = undefined;
+	if (state === 'working') manager.updateSessionActivity('tab', 'osc-working');
+	manager.checkStartupScreen('tab', '');
+	vi.advanceTimersByTime(6000);
+	expect(session.agentActivity).toBe(state);
+	expect(session.titleState).toBe(state === 'working' ? 'working' : undefined);
+	expect(session.readiness).toBeUndefined();
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('idle');
+	expect(session.readiness?.deadline).toBeDefined();
+});
+
+it('ignores delayed submission even when a quick turn only emitted an idle title', () => {
+	const { manager, session } = tab('grok');
+	session.agentActivity = 'idle';
+	session.titleState = 'idle';
+	manager.writeToSession('tab', 'quick\r');
+	vi.advanceTimersByTime(100);
+	manager.updateSessionActivity('tab', 'osc-clear-idle');
+	manager.updateSessionActivity('tab', 'osc-working', { hook: true, loggedAtMs: 1050 });
+	expect(session.agentActivity).toBe('idle');
+});
+
+it('retains a genuine idle title after a buffered spinner and an earlier Stop', () => {
+	const { manager, session, stop } = tab();
+	session.agentActivityChangedAt = new Date(995);
+	stop(990);
+	vi.advanceTimersByTime(100);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('idle');
+});
+
+it('keeps a late Codex rollout completion independent of B’s approval', () => {
+	const { manager, session, notify } = tab('codex');
+	manager.updateSessionActivity('tab', 'osc-clear-idle');
+	vi.advanceTimersByTime(300);
+	manager.writeToSession('tab', 'B\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	session.settlement?.notify(notify, true, 1000);
+	manager.updateSessionActivity('tab', 'osc-blocked');
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('blocked');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('records delayed A while B’s newer Stop is still pending without replacing B’s reply', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.advanceTimersByTime(300);
+	manager.writeToSession('tab', 'B\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(300);
+	stop(1600);
+	stop(1000);
+	stop(1000);
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1000);
+	expect(session.lastReply?.endedAt).toBe(new Date(1600).toISOString());
+	expect(session.agentActivity).toBe('working');
+	expect(notify).toHaveBeenCalledOnce();
+	vi.advanceTimersByTime(250);
+	expect(session.agentActivity).toBe('idle');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1600);
+	expect(notify).toHaveBeenCalledTimes(2);
 });

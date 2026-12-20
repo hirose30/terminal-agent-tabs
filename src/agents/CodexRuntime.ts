@@ -157,7 +157,7 @@ export class CodexRuntime implements AgentRuntime {
 			const path = session.transcriptPath;
 			const messages = await monitor.poll(path, Date.now());
 			if (!running() || path !== session.transcriptPath) continue;
-			for (const message of messages) this.host.complete(session, message);
+			for (const { message, endedAt } of messages) this.host.complete(session, message, endedAt);
 		}
 	}
 

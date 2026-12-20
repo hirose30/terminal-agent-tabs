@@ -1,4 +1,5 @@
 import { schedule } from './Timer';
+
 export interface SettleTiming {
 	settleMs: number;
 	maxSettleMs: number;
@@ -9,21 +10,27 @@ interface Pending {
 	cap: number;
 	signal: number;
 	idle?: () => void;
-	stop?: () => void;
+	stop?: { record: () => void; idle: () => void };
 	notifications: Set<() => void>;
 	waitForIdle?: boolean;
+	timer?: () => void;
+	deadline?: number;
 }
 
-/** One launch owns one timer. A title, a polled Stop and a transcript
- * notification can arrive in any order. Only a different rendered buffer
- * extends the quiet interval. The first signal fixes the hard deadline. */
+interface Turn {
+	startedAt: number;
+	idleAt?: number;
+	stopAt?: number;
+	pending?: Pending;
+}
+
+/** Each accepted start creates a new generation. Only the current generation
+ * can own a screen deadline. Retired turns have no more frames to wait for. */
 export class TurnSettlement {
-	private timer?: () => void;
-	private pending?: Pending;
-	private deadline?: number;
+	private current: Turn = { startedAt: -Infinity };
 	private text?: string;
 	private changed = 0;
-	private lastStop = -Infinity;
+	private retiredThrough = -Infinity;
 	private closed = false;
 
 	constructor(private timing: SettleTiming) {}
@@ -33,56 +40,80 @@ export class TurnSettlement {
 		if (this.closed || text === this.text) return;
 		this.text = text;
 		this.changed = Date.now();
-		if (this.pending) this.schedule();
+		if (this.current.pending) this.schedule(this.current.pending);
 	}
 
-	get hasStop(): boolean { return !!this.pending?.stop; }
+	seen(at: number): boolean {
+		// A newer Stop awaiting publication must not suppress a late record
+		// from an earlier generation.
+		return at <= this.retiredThrough ||
+			(at >= this.current.startedAt && at <= (this.current.stopAt ?? -Infinity));
+	}
 
-	seen(at: number): boolean { return at <= this.lastStop; }
+	// Compare a polled working signal with the observed end, even while
+	// publication of that end is waiting for the screen to settle.
+	acceptsWorking(at: number): boolean {
+		return at >= this.current.startedAt && at > (this.current.idleAt ?? -Infinity);
+	}
 
-	idle(commit: () => void): void {
-		if (this.closed || this.pending?.idle) return;
+	start(startedAt: number): void {
+		this.retire();
+		this.retiredThrough = this.current.stopAt ?? this.retiredThrough;
+		this.current = { startedAt };
+	}
+
+	idle(commit?: () => void): void {
+		if (this.closed) return;
 		const now = Date.now();
+		this.current.idleAt = now;
+		if (!commit || this.current.pending?.idle) return;
 		const pending = this.begin(now);
 		pending.signal = now;
 		pending.idle = commit;
-		this.schedule();
+		this.schedule(pending);
 	}
 
-	stop(at: number, commit: () => void): void {
+	stop(at: number, record: () => void, idle: () => void, notify?: () => void): void {
 		if (this.closed || this.seen(at)) return;
-		if (this.hasStop) this.flush();
-		this.lastStop = at;
+		if (at < this.current.startedAt) {
+			this.retiredThrough = at;
+			record();
+			notify?.();
+			return;
+		}
+		if (this.current.pending?.stop) this.retire();
+		this.current.stopAt = at;
+		this.current.idleAt = Math.max(this.current.idleAt ?? -Infinity, at);
 		const pending = this.begin(at);
 		pending.cap = Math.min(pending.cap, at + this.timing.maxSettleMs);
 		pending.signal = Math.max(pending.signal, Math.min(at, Date.now()));
-		pending.stop = commit;
-		this.schedule();
+		pending.stop = { record, idle };
+		if (notify) pending.notifications.add(notify);
+		this.schedule(pending);
 	}
 
-	notify(callback: () => void, waitForIdle = false): void {
+	notify(callback: () => void, waitForIdle = false, endedAt = Date.now()): void {
 		if (this.closed) return;
+		if (endedAt < this.current.startedAt) {
+			callback();
+			return;
+		}
 		const pending = this.begin(Date.now());
-		// The rollout cursor and Stop watermark already filter replay by turn.
 		pending.notifications.add(callback);
 		pending.waitForIdle = waitForIdle;
-		this.schedule();
+		this.schedule(pending);
 	}
 
-	flush(): void {
-		const pending = this.pending;
-		if (!pending) return;
+	/** A new turn supersedes prospective idle, never the old completion. */
+	retire(): void {
+		const pending = this.current.pending;
 		this.cancel();
-		pending.stop?.();
-		pending.idle?.();
-		for (const notify of pending.notifications) notify();
+		if (pending) this.publish(pending);
 	}
 
 	cancel(): void {
-		this.timer?.();
-		this.timer = undefined;
-		this.deadline = undefined;
-		this.pending = undefined;
+		this.current.pending?.timer?.();
+		this.current.pending = undefined;
 	}
 
 	close(): void {
@@ -91,24 +122,31 @@ export class TurnSettlement {
 		this.text = undefined;
 	}
 
-	private begin(at: number): Pending {
-		const signal = Math.min(at, Date.now());
-		return this.pending ??= { notifications: new Set(), signal, cap: signal + this.timing.maxSettleMs };
+	private publish(pending: Pending, turn?: Turn): void {
+		pending.stop?.record();
+		if (turn === this.current) {
+			pending.stop?.idle();
+			pending.idle?.();
+		}
+		for (const notify of pending.notifications) notify();
 	}
 
-	private schedule(): void {
-		const pending = this.pending;
-		if (!pending) return;
+	private begin(at: number): Pending {
+		const signal = Math.min(at, Date.now());
+		return this.current.pending ??= { notifications: new Set(), signal, cap: signal + this.timing.maxSettleMs };
+	}
+
+	private schedule(pending: Pending): void {
+		const turn = this.current;
 		const quiet = Math.max(this.changed, pending.signal) + this.timing.settleMs;
-		const awaitingTitle = pending.waitForIdle && !pending.idle && !pending.stop;
-		const deadline = awaitingTitle ? pending.cap : Math.min(quiet, pending.cap);
-		if (deadline === this.deadline) return;
-		this.deadline = deadline;
-		this.timer?.();
-		// Even a late poll commits on the next tick so its notification can join.
-		this.timer = schedule(() => {
-			if (this.pending !== pending) return;
-			this.flush();
+		const deadline = pending.waitForIdle && !pending.idle && !pending.stop ? pending.cap : Math.min(quiet, pending.cap);
+		if (deadline === pending.deadline) return;
+		pending.deadline = deadline;
+		pending.timer?.();
+		pending.timer = schedule(() => {
+			if (this.current !== turn || turn.pending !== pending) return;
+			turn.pending = undefined;
+			this.publish(pending, turn);
 		}, Math.max(0, deadline - Date.now()));
 	}
 }

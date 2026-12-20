@@ -134,8 +134,8 @@ describe('hook delivery through settlement', () => {
 		const event = parseHookLine(JSON.stringify({ hook: 'grok', tat_session_id: 'tab', tat_logged_at: 1000,
 			hook_event_name, lastAssistantMessage: 'answer' }));
 		if (!event) throw new Error('expected hook');
-		const send = () => dispatchHook(event, session, '/', notify, (activity, reply) =>
-			applyActivity(session, activity, { hook: true, loggedAtMs: 1000, reply }, 'grok-stop-hook', changed));
+		const send = () => dispatchHook(event, session, '/', notify, (activity, reply, completion) =>
+			applyActivity(session, activity, { notify: completion, hook: true, loggedAtMs: 1000, reply }, 'grok-stop-hook', changed));
 		send();
 		vi.advanceTimersByTime(220);
 		settlement.render('last frame');

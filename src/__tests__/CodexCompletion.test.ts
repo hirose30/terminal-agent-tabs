@@ -27,13 +27,15 @@ describe('Codex completion notifications', () => {
 		appendFileSync(file, line(999) + line(1200).slice(0, 25));
 		expect(await monitor.poll(file, 1300)).toEqual([]);
 		appendFileSync(file, line(1200).slice(25) + line(1500));
-		expect(await monitor.poll(file, 1600)).toEqual(['reply 1200', 'reply 1500']);
+		expect(await monitor.poll(file, 1600)).toEqual([
+			{ message: 'reply 1200', endedAt: 1200 }, { message: 'reply 1500', endedAt: 1500 }
+		]);
 		expect(await monitor.poll(file, 1700)).toEqual([]);
 	});
 
 	it('uses turn IDs when timestamps or reply text collide', async () => {
 		appendFileSync(file, line(1200, 'a') + line(1200, 'b') + line(1300, 'a'));
-		expect(await monitor.poll(file, 1600)).toEqual(['reply 1200', 'reply 1200']);
+		expect((await monitor.poll(file, 1600)).map(row => row.message)).toEqual(['reply 1200', 'reply 1200']);
 		appendFileSync(file, line(1400, 'b'));
 		expect(await monitor.poll(file, 1700)).toEqual([]);
 	});
@@ -44,7 +46,7 @@ describe('Codex completion notifications', () => {
 		monitor.title(false, 1200);
 		expect(await monitor.poll(file, 6000)).toEqual([]);
 		appendFileSync(file, line(6100));
-		expect(await monitor.poll(file, 6200)).toEqual(['reply 6100']);
+		expect(await monitor.poll(file, 6200)).toEqual([{ message: 'reply 6100', endedAt: 6100 }]);
 		expect(await monitor.poll(undefined, 9000)).toEqual([]);
 	});
 
@@ -70,7 +72,7 @@ describe('Codex completion notifications', () => {
 		expect(await monitor.poll(file, 5100)).toEqual([]);
 		monitor.title(true, 5200);
 		appendFileSync(file, line(5500));
-		expect(await monitor.poll(file, 5600)).toEqual(['reply 5500']);
+		expect(await monitor.poll(file, 5600)).toEqual([{ message: 'reply 5500', endedAt: 5500 }]);
 	});
 
 	it('alerts for both distinct turns in a single rollout poll', async () => {
@@ -79,8 +81,8 @@ describe('Codex completion notifications', () => {
 			appendFileSync(file, line(1200) + line(1200) + line(1500));
 			const settlement = new TurnSettlement({ settleMs: 200, maxSettleMs: 1500 });
 			const alerts: string[] = [];
-			for (const message of await monitor.poll(file, 1600)) {
-				settlement.notify(() => alerts.push(message));
+			for (const { message, endedAt } of await monitor.poll(file, 1600)) {
+				settlement.notify(() => alerts.push(message), false, endedAt);
 			}
 			vi.advanceTimersByTime(200);
 			expect(alerts).toEqual(['reply 1200', 'reply 1500']);

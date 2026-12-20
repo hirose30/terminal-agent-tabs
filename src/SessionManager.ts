@@ -70,9 +70,9 @@ export class SessionManager {
 				debug: (message, error) => { if (this.isDebugEnabled()) console.debug(message, error); },
 				save: () => this.plugin.app.workspace.requestSaveLayout(),
 				changed: () => this.notifyChange(),
-				complete: (session, message) => {
+				complete: (session, message, endedAt) => {
 					const notify = () => this.plugin.notifyTerminal(session.sessionId, 'task_complete', message);
-					if (session.settlement) session.settlement.notify(notify, session.agentActivity === 'working');
+					if (session.settlement) session.settlement.notify(notify, session.agentActivity === 'working', endedAt);
 					else notify();
 				}
 			});
@@ -805,8 +805,8 @@ export class SessionManager {
 	}
 
 	applyHook(id: string, event: HookEvent, notify: () => void): void {
-		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply) =>
-			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true }));
+		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply, completion) =>
+			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true, notify: completion }));
 	}
 
 	getReplyMode(sessionId: string): ReplyMode {
@@ -838,8 +838,10 @@ export class SessionManager {
 			this.plugin.notifyTerminal(id, 'action_needed', screen);
 		} else {
 			this.updateSessionActivity(id, 'screen-unblocked');
-			// Some TUIs leave the idle title unchanged across dismissal.
-			if (session.capabilities?.readiness) this.updateSessionActivity(id, 'osc-idle');
+			// Replay only an observed title. Dismissal itself says nothing about readiness.
+			if (!session.capabilities?.readiness) return;
+			if (session.titleState === 'idle') this.updateSessionActivity(id, 'osc-idle');
+			if (session.titleState === 'working') this.updateSessionActivity(id, 'osc-working');
 		}
 	}
 

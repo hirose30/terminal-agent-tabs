@@ -37,10 +37,11 @@ export interface ActivityOptions {
 	reply?: string;
 	loggedAtMs?: number;
 	hook?: boolean;
+	notify?: () => void;
 }
 
 export function applyActivity(session: Session, event: AgentActivityEvent,
-	{ source, reply, loggedAtMs, hook }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
+	{ source, reply, loggedAtMs, hook, notify }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
 	const settle = session.settlement;
 	const observed = source !== 'default';
 	const titleIdle = event === 'osc-idle' || event === 'osc-clear-idle';
@@ -50,6 +51,8 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	}
 	if (session.startupScreen && event !== 'screen-blocked') return;
 	if (session.status !== 'running') return;
+	const working = event === 'osc-working' || event === 'hook-working' || event === 'screen-working';
+	if (working && loggedAtMs !== undefined && settle && !settle.acceptsWorking(loggedAtMs)) return;
 	const previous = session.agentActivityChangedAt?.getTime() ?? -Infinity;
 	const stale = loggedAtMs !== undefined && loggedAtMs < previous;
 	if (event !== 'hook-stop' && stale && agents[session.agentKind].hooks?.rejectStale) return;
@@ -78,17 +81,19 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		const at = stop.endedAt.getTime();
 		if (settle?.seen(at) || (session.lastTurnEndedAt && stop.endedAt <= session.lastTurnEndedAt)) return;
 		// Keep the original relay timestamp even when the screen finishes later.
-		if (stop.reply) session.lastReply = stop.reply;
-		const finish = () => {
-			session.lastTurnEndedAt = stop.endedAt;
-			// Polling can trail a new submission, even when both turns looked
-			// continuously working. Only the state transition can be stale.
-			if (at < (session.turnStartedAt ?? -Infinity) ||
-				at < (session.agentActivityChangedAt?.getTime() ?? -Infinity)) return;
-			commit();
+		if (stop.reply && (!session.lastReply || at > Date.parse(session.lastReply.endedAt))) {
+			session.lastReply = stop.reply;
+		}
+		const record = () => { session.lastTurnEndedAt = stop.endedAt; };
+		const idle = () => {
+			if (at >= (session.agentActivityChangedAt?.getTime() ?? -Infinity)) commit();
 		};
-		if (settle) settle.stop(at, finish);
-		else finish();
+		if (settle) settle.stop(at, record, idle, notify);
+		else {
+			record();
+			idle();
+			notify?.();
+		}
 		return;
 	}
 
@@ -104,15 +109,14 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		if (event === 'osc-working' && !hook && priorTitle === 'working' &&
 			session.agentActivity === 'working' && session.pendingEnterAt === undefined) return;
 		if (event.endsWith('-blocked')) {
-			if (session.startupScreen) settle.flush();
+			if (session.startupScreen) settle.retire();
 			else settle.cancel();
-		} else if (event === 'osc-working' || event === 'hook-working' || event === 'screen-working') {
-			settle.flush();
-			session.turnStartedAt = loggedAtMs ?? session.pendingEnterAt ?? Date.now();
+		} else if (working) {
+			settle.start(loggedAtMs ?? session.pendingEnterAt ?? Date.now());
 			session.pendingEnterAt = undefined;
-		} else if (session.agentActivity === 'working' && next === 'idle') {
-			settle.idle(commit);
-			return;
+		} else if (next === 'idle' && (titleIdle || event === 'screen-idle')) {
+			if (session.agentActivity === 'working') return settle.idle(commit);
+			settle.idle();
 		}
 	}
 	commit();

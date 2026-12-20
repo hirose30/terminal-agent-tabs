@@ -40,15 +40,16 @@ export class CodexCompletion {
 		}
 	}
 
-	async poll(file: string | undefined, now: number): Promise<string[]> {
+	async poll(file: string | undefined, now: number): Promise<{ message: string; endedAt: number }[]> {
 		const rows = file ? await this.appended(file).catch(() => null) : null;
 		if (rows === null) {
 			if (this.idleAt === undefined || now - this.idleAt < FALLBACK_MS) return [];
+			const endedAt = this.idleAt;
 			this.idleAt = undefined;
 			this.replayThrough = this.through = now;
-			return ['Codex finished its turn.'];
+			return [{ message: 'Codex finished its turn.', endedAt }];
 		}
-		const messages: string[] = [];
+		const messages = [];
 		for (const row of rows) {
 			if (!row.includes('task_complete')) continue;
 			const completion = parseCodexCompletion(row);
@@ -61,7 +62,7 @@ export class CodexCompletion {
 			this.through = Math.max(this.through, ended);
 			this.idleAt = undefined;
 			this.working = false;
-			if (!this.interrupted) messages.push(reply.text.slice(0, 200));
+			if (!this.interrupted) messages.push({ message: reply.text.slice(0, 200), endedAt: ended });
 			this.interrupted = false;
 		}
 		return messages;
