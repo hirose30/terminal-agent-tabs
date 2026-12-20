@@ -1,4 +1,9 @@
-"""Black-box Terminal Agent Tabs checks. Use only with a dedicated test vault."""
+"""Black-box Terminal Agent Tabs checks. Use only with a dedicated test vault.
+
+Measure the real end from the last change through the input box. Ignore up to
+two non-empty footer rows below it (usage and shortcuts). Without a matching
+prompt below line 300 near the bottom, compare the entire screen.
+"""
 
 import argparse
 import datetime as dt
@@ -71,6 +76,20 @@ def sample(screen, pattern=None):
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
     hits = [line for line in lines if pattern and pattern.search(line)]
     return " / ".join(line[:90] for line in (hits or lines)[-3:]) or "(blank)"
+
+
+def turn_content(screen):
+    lines = screen.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if INPUT.match(lines[i]):
+            end = i + 1
+            if end < len(lines) and re.fullmatch(r"\s*─{3,}\s*", lines[end]):
+                end += 1
+            if (sum(bool(line.strip()) for line in lines[end:]) <= 2
+                    and any(line.strip() == EXPECTED[-1] for line in lines[:i])):
+                return "\n".join(lines[:end])
+            break
+    return screen
 
 
 def ticks(seconds):
@@ -325,8 +344,9 @@ class Check:
                 changes.append((t, state))
                 log(f"+{t:.2f}s", state, s["title"][:55])
             screen = self.read()["text"]
-            if screen != previous:
-                previous, changed = screen, now()
+            content = turn_content(screen)
+            if content != previous:
+                previous, changed = content, now()
             if end is None and now() - changed >= 3 and re.search(r"(?m)^\s*line 300\s*$", screen):
                 # The quiet window confirms the last change without delaying the end.
                 end = changed - start

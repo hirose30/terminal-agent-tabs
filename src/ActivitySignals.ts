@@ -13,7 +13,7 @@ function titleOverridesScreen(session: Session, state: 'working' | 'idle'): bool
 
 // A visible approval can supplement hooks that only report working and Stop.
 // A composer alone cannot finish a hook-owned turn.
-export function screenActivity(session: Session, event: OutputEvent): AgentActivityEvent | undefined {
+export function screenActivity(session: Session, event: OutputEvent, pollHooks?: () => void): AgentActivityEvent | undefined {
 	if (session.startupScreen) return;
 	const hooks = session.capabilities?.hooks;
 	if (event.kind === 'action_needed' && event.agentActivity === 'blocked') return 'screen-blocked';
@@ -29,7 +29,12 @@ export function screenActivity(session: Session, event: OutputEvent): AgentActiv
 	}
 	if (event.screen === 'interrupted') return 'hook-stop';
 	if (session.agentActivity === 'blocked') return 'hook-working';
-	if (event.screen === 'idle') return 'screen-ready';
+	if (event.screen === 'idle') {
+		// Check for an already logged Stop on the composer edge. The screen
+		// alone still cannot finish a hook-owned turn.
+		pollHooks?.();
+		return 'screen-ready';
+	}
 }
 
 export interface ActivityOptions {
@@ -88,6 +93,9 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		const idle = () => {
 			if (at >= (session.agentActivityChangedAt?.getTime() ?? -Infinity)) commit();
 		};
+		if (session.pendingEnterAt !== undefined && settle?.queuedWork(session.pendingEnterAt, at)) {
+			session.pendingEnterAt = undefined;
+		}
 		if (settle) settle.stop(at, record, idle, notify);
 		else {
 			record();
@@ -105,9 +113,12 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 			// A live title takes precedence over a slower sample of the prior frame.
 			if (titleOverridesScreen(session, event === 'screen-working' ? 'working' : 'idle')) return;
 		}
-		// Spinner animation is not a new submission. It can outlive the reply.
-		if (event === 'osc-working' && !hook && priorTitle === 'working' &&
-			session.agentActivity === 'working' && session.pendingEnterAt === undefined) return;
+		if (event === 'osc-working' && !hook && priorTitle === 'working' && session.agentActivity === 'working') {
+			if (session.pendingEnterAt !== undefined && settle.queuedWork(session.pendingEnterAt)) {
+				session.pendingEnterAt = undefined;
+			}
+			return;
+		}
 		if (event.endsWith('-blocked')) {
 			if (session.startupScreen) settle.retire();
 			else settle.cancel();

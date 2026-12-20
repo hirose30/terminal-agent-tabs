@@ -130,6 +130,12 @@ test folder. They open real agent tabs and may create files under the root.
 python3 scripts/agent-check.py --vault <test-vault> --profile <cliId> --root <test-folder>
 ```
 
+The real end is the last screen change through the input box, confirmed by
+three seconds of quiet with `line 300` visible. The check ignores up to two
+non-empty footer rows below the input box so usage and shortcut refreshes
+do not move the end. Without a matching prompt below `line 300` near the bottom,
+it compares the entire screen. C3 still requires the first settled wait at or after the end.
+
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted
 test folder. Fresh-folder confirmations are left unanswered. Use `--only K1,C1`
 to select checks, `--slow` for S5 or `--with-trial --callee <cliId>` for A1.

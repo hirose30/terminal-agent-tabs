@@ -21,6 +21,7 @@ interface Turn {
 	startedAt: number;
 	idleAt?: number;
 	stopAt?: number;
+	spinnerAt?: number;
 	pending?: Pending;
 }
 
@@ -56,7 +57,27 @@ export class TurnSettlement {
 		return at >= this.current.startedAt && at > (this.current.idleAt ?? -Infinity);
 	}
 
+	// A repeated spinner after Enter can still belong to the running turn.
+	// Only a frame after its Stop confirms uninterrupted queued work. The
+	// hook poll and that frame can arrive in either order.
+	queuedWork(enteredAt: number, stopAt?: number): boolean {
+		const turn = this.current;
+		if (stopAt === undefined) {
+			turn.spinnerAt = Date.now();
+			stopAt = turn.stopAt;
+		}
+		if (stopAt === undefined || stopAt < turn.startedAt || turn.spinnerAt === undefined ||
+			turn.spinnerAt < enteredAt || turn.spinnerAt <= stopAt) return false;
+		const start = Math.max(enteredAt, stopAt + 1);
+		// A late poll may even trail the new turn's idle. Keep that deadline.
+		if (turn.pending?.idle) turn.startedAt = start;
+		else this.start(start);
+		return true;
+	}
+
 	start(startedAt: number): void {
+		// A prompt queued before a visible idle starts on renewed work.
+		if (this.current.idleAt !== undefined && startedAt < this.current.idleAt) startedAt = Date.now();
 		this.retire();
 		this.retiredThrough = this.current.stopAt ?? this.retiredThrough;
 		this.current = { startedAt };

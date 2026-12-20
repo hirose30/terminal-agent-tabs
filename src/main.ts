@@ -148,7 +148,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		this.outputMonitor.onEvent((sessionId, event) => {
 			const session = this.sessionManager.getSession(sessionId);
 			if (!session || session.startupScreen) return false;
-			const activity = screenActivity(session, event);
+			const activity = screenActivity(session, event, () => { void this.hookEventMonitor.poll(); });
 			if (!activity && (event.kind === 'screen' ||
 				(event.kind === 'activity_update' && session.titleState === 'blocked'))) return false;
 			if (activity) this.sessionManager.updateSessionActivity(sessionId, activity);

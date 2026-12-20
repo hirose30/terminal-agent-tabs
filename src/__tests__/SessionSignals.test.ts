@@ -318,3 +318,72 @@ it('records delayed A while B’s newer Stop is still pending without replacing 
 	expect(session.lastTurnEndedAt?.getTime()).toBe(1600);
 	expect(notify).toHaveBeenCalledTimes(2);
 });
+
+it.each(['before', 'after'])('keeps queued Claude B working when A’s Stop is polled %s B’s spinner', order => {
+	const { manager, session, stop, notify } = tab();
+	vi.advanceTimersByTime(1000);
+	manager.writeToSession('tab', 'queued B');
+	manager.writeToSession('tab', '\r');
+	vi.advanceTimersByTime(80);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(2920);
+	if (order === 'before') stop(5000);
+	vi.advanceTimersByTime(80);
+	manager.updateSessionActivity('tab', 'osc-working');
+	if (order === 'after') stop(5000);
+	vi.advanceTimersByTime(1500);
+	expect(session.agentActivity).toBe('working');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(5000);
+	expect(notify).toHaveBeenCalledOnce();
+	stop(6500);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('idle');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(6500);
+	expect(notify).toHaveBeenCalledTimes(2);
+});
+
+it('does not treat a pre-Stop spinner as acceptance of a queued prompt', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.writeToSession('tab', '\r');
+	vi.advanceTimersByTime(80);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(20);
+	stop(1100);
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('idle');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('uses the new spinner after a brief idle as the start of queued B', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.writeToSession('tab', 'queued B\r');
+	vi.advanceTimersByTime(50);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(100);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	vi.advanceTimersByTime(50);
+	manager.updateSessionActivity('tab', 'osc-working');
+	stop(1140);
+	vi.runAllTimers();
+	expect(session.agentActivity).toBe('working');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('keeps queued B’s idle deadline when the poll trails both spinners and the final title', () => {
+	const { manager, session, stop, notify } = tab();
+	manager.writeToSession('tab', 'queued B\r');
+	vi.advanceTimersByTime(50);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(200);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.advanceTimersByTime(1200);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	stop(1100);
+	vi.advanceTimersByTime(249);
+	expect(session.agentActivity).toBe('working');
+	expect(session.lastTurnEndedAt?.getTime()).toBe(1100);
+	expect(notify).toHaveBeenCalledOnce();
+	vi.advanceTimersByTime(1);
+	expect(session.agentActivity).toBe('idle');
+});

@@ -1,4 +1,7 @@
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { HookEventMonitor, type HookEventCallback } from '../HookEventMonitor';
 import { OutputMonitor } from '../OutputMonitor';
 import { launchCapabilities } from '../agents/hooks';
 import { applyActivity, screenActivity } from '../ActivitySignals';
@@ -110,5 +113,56 @@ it('retries a composer rejected by a startup or title guard', () => {
 	} finally {
 		monitor.destroy();
 		vi.useRealTimers();
+	}
+});
+
+it('checks for agy Stop on the returning composer instead of waiting for the next 1500 ms poll', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'tat-ready-'));
+	const file = join(dir, 'events.jsonl');
+	vi.useFakeTimers();
+	vi.setSystemTime(1000);
+	vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval });
+	const monitor = new OutputMonitor();
+	const onHook = vi.fn<HookEventCallback>();
+	const hooks = new HookEventMonitor({ pollIntervalMs: 1500, debugLogging: false, callback: onHook });
+	try {
+		hooks.start(file);
+		const capabilities = launchCapabilities('agy', DEFAULT_SETTINGS);
+		const session = { status: 'running', agentKind: 'agy', agentActivity: 'working', capabilities,
+			settlement: new TurnSettlement(agents.agy.settle!) } as Session;
+		onHook.mockImplementation(event => {
+			applyActivity(session, 'hook-stop', { loggedAtMs: event.loggedAtMs }, capabilities.reply, () => {});
+		});
+		let poll: Promise<void> | undefined;
+		monitor.onEvent((_id, event) => {
+			const activity = screenActivity(session, event, () => { poll = hooks.poll(); });
+			if (activity) applyActivity(session, activity, {}, capabilities.reply, () => {});
+		});
+		const draw = (text: string) => {
+			session.settlement?.render(text);
+			monitor.feed('tab', 'frame', { profile: 'agy', hooks: true, getVisibleText: () => text });
+		};
+		draw(screens['agy-working']);
+		vi.advanceTimersByTime(10);
+		writeFileSync(file, JSON.stringify({ hook: 'agy', hookEventName: 'Stop', tat_session_id: 'tab',
+			tat_logged_at: Date.now(), conversationId: '12345678-1234-1234-1234-123456789abc',
+			terminationReason: 'NO_TOOL_CALL' }) + '\n');
+		vi.advanceTimersByTime(80);
+		draw(screens['agy-idle']);
+		vi.advanceTimersByTime(160);
+		await poll;
+		vi.advanceTimersByTime(89);
+		expect(session.agentActivity).toBe('working');
+		vi.advanceTimersByTime(1);
+		expect(session.agentActivity).toBe('idle');
+		expect(session.lastTurnEndedAt?.getTime()).toBe(1010);
+		await hooks.poll();
+		expect(onHook).toHaveBeenCalledOnce();
+	} finally {
+		hooks.stop();
+		monitor.destroy();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+		rmSync(dir, { recursive: true });
 	}
 });

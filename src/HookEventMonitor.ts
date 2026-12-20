@@ -100,8 +100,8 @@ export class HookEventMonitor {
 		if (options.maxGenerations !== undefined) this.maxGenerations = options.maxGenerations;
 	}
 
-	private async poll(): Promise<void> {
-		if (this.pollInFlight || !this.filePath) return;
+	async poll(): Promise<void> {
+		if (this.timer === null || this.pollInFlight || !this.filePath) return;
 		this.pollInFlight = true;
 		try {
 			const stats = await fs.promises.stat(this.filePath).catch((error: unknown) => {
