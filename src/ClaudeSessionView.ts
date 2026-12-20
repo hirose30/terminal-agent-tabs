@@ -342,8 +342,9 @@ export class ClaudeSessionView extends ItemView {
 
 		const checkStartup = () => {
 			if (this.isExited) return;
-			this.plugin.sessionManager.checkStartupScreen(this.sessionId, this.getVisibleTerminalText());
-			this.plugin.outputMonitor.sample(this.sessionId);
+			const text = this.getVisibleTerminalText();
+			this.plugin.sessionManager.checkStartupScreen(this.sessionId, text);
+			this.plugin.outputMonitor.sample(this.sessionId, text);
 		};
 		this.terminal.onWriteParsed(checkStartup);
 		this.terminal.onResize(checkStartup);
@@ -1018,7 +1019,7 @@ export class ClaudeSessionView extends ItemView {
 							getVisibleText: () => this.getVisibleTerminalText(),
 							onPrompt: blocked => {
 								const session = this.plugin.sessionManager.getSession(this.sessionId);
-								if (!session || session.startupScreen || session.titleState || session.capabilities?.hooks) return;
+								if (!session || session.startupScreen || session.titleState || session.capabilities?.hooks) return false;
 								this.plugin.sessionManager.updateSessionActivity(this.sessionId, blocked ? 'screen-blocked' : 'screen-unblocked');
 							},
 						});

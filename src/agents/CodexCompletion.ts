@@ -1,5 +1,5 @@
 import { promises as fs } from 'fs';
-import { parseCodexReply } from './CodexMessage';
+import { parseCodexCompletion } from './CodexMessage';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const FALLBACK_MS = 2500;
@@ -13,7 +13,12 @@ export class CodexCompletion {
 	private idleAt?: number;
 	private interrupted = false;
 
-	constructor(private through: number) {}
+	private readonly seenTurns = new Set<string>();
+	private through: number;
+
+	constructor(private replayThrough: number) {
+		this.through = replayThrough;
+	}
 
 	title(working: boolean, now: number): void {
 		if (working === this.working) return;
@@ -40,17 +45,20 @@ export class CodexCompletion {
 		if (rows === null) {
 			if (this.idleAt === undefined || now - this.idleAt < FALLBACK_MS) return [];
 			this.idleAt = undefined;
-			this.through = now;
+			this.replayThrough = this.through = now;
 			return ['Codex finished its turn.'];
 		}
 		const messages: string[] = [];
 		for (const row of rows) {
 			if (!row.includes('task_complete')) continue;
-			const reply = parseCodexReply(row);
-			if (!reply) continue;
+			const completion = parseCodexCompletion(row);
+			if (!completion) continue;
+			const { reply, turnId } = completion;
 			const ended = Date.parse(reply.endedAt);
-			if (ended <= this.through) continue;
-			this.through = ended;
+			// Older rollouts lack a turn ID. Keep their timestamp watermark.
+			if (ended <= this.replayThrough || (turnId ? this.seenTurns.has(turnId) : ended <= this.through)) continue;
+			if (turnId) this.seenTurns.add(turnId);
+			this.through = Math.max(this.through, ended);
 			this.idleAt = undefined;
 			this.working = false;
 			if (!this.interrupted) messages.push(reply.text.slice(0, 200));

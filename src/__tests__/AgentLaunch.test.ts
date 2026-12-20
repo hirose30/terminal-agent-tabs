@@ -64,7 +64,7 @@ describe('resume wiring', () => {
 		expect(launchArgs(cli, [], 'continue', [], 'key')).toEqual(['base','resume','--last']);
 		expect(launchArgs(cli, [], 'continue', [], 'key', 'saved')).toEqual(['base','resume','saved']);
 		expect(launchArgs({ ...cli, resumeStrategy: 'none' }, [], 'continue', [])).toEqual(['base','legacy']);
-		expect(captureDefinition({ ...cli, agentKind: 'grok' }, false)).toBeUndefined();
+		expect(captureDefinition({ ...cli, agentKind: 'grok' }, false)?.kind).toBe('codex');
 	});
 	it('restores only known agy IDs with or without hooks', () => {
 		const cli = { ...profile, agentKind: 'agy' } as const;
@@ -73,4 +73,13 @@ describe('resume wiring', () => {
 		expect(launchArgs(cli, [], 'continue', [], 'key', undefined, 'saved')).toEqual(['base','--conversation','saved']);
 		expect(launchArgs(cli, [], 'continue', [])).toEqual(['base']);
 	});
+});
+
+it.each(['claude','grok','agy'] as const)('captures rollout for hooks-off %s continue-latest', agentKind => {
+	const caps = launchCapabilities(agentKind, DEFAULT_SETTINGS, false, {
+		id: 'custom', agentKind, executablePath: 'app', displayName: 'App', resumeStrategy: 'continue-latest',
+		defaultArgs: [], resumeArgs: [], supportsResume: true
+	});
+	expect(caps.captureAgent?.kind).toBe('codex');
+	expect(caps.capture).toBe('rollout');
 });

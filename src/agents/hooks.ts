@@ -19,14 +19,15 @@ export function launchCapabilities(kind: ResolvedAgentKind, settings: Settings, 
 	const flags = { notification: settings.hookLogNotificationEnabled, stop: settings.hookLogStopEnabled, preToolUse: settings.hookLogPreToolUseEnabled };
 	const managed = agent.hooks?.managed;
 	const hooks = !!agent.hooks && (managed ? settings.installManagedHooks : Object.values(flags).some(Boolean)) && relayAvailable;
+	const captureAgent = profile ? captureDefinition(profile, hooks) : agent.runtime ? agent : undefined;
 	const disabled = managed && !hooks;
 	const stopDisabled = agent.stopLogging && (!flags.stop || !hooks);
 	const reply: ReplyMode = disabled ? 'unsupported' : stopDisabled ? 'stop-disabled' : agent.reply ?? 'unsupported';
 	return {
 		hooks, flags, readiness: !!agent.readiness, submission: !!agent.readiness,
 		reply, completion: reply !== 'unsupported' && reply !== 'stop-disabled',
-		capture: disabled ? undefined : agent.capture,
-		captureAgent: profile ? captureDefinition(profile, hooks) : agent.runtime ? agent : undefined,
+		capture: captureAgent?.capture ?? (disabled ? undefined : agent.capture),
+		captureAgent,
 		screenProfile: stopDisabled && agent.genericWithoutStop ? agents.none.kind : kind
 	};
 }
@@ -48,12 +49,16 @@ export function parseAgentHook(payload: Record<string, unknown>, common: Partial
 	return strategy?.parse(payload, common, type, message, source) ?? null;
 }
 
+function notificationOnly(session?: Session): boolean {
+	return !!session && !!agents[session.agentKind].hooks?.managed && !session.capabilities?.hooks;
+}
+
 // Managed relays require an exact live owner. Legacy records retain heuristic routing.
 export function routeHook(event: HookEvent, session: Session | undefined, home: string,
 	update: (event: AgentActivityEvent, reply?: string) => void): boolean {
 	const managed = definitions.find(d => d.hooks?.managed && d.kind === event.source);
 	if (managed && (!session || session.agentKind !== managed.kind || session.sessionId !== event.tatSessionId)) return false;
-	if (session && agents[session.agentKind].hooks?.managed && !session.capabilities?.hooks) return false;
+	if (notificationOnly(session)) return !managed && !event.silentActivity && event.notificationType !== 'agent_event';
 	const strategy = managed?.hooks ?? agents.claude.hooks;
 	if (strategy?.apply) return !!session && strategy.apply(session, event, home, update);
 	if (event.silentActivity) {
@@ -70,7 +75,7 @@ export function routeHook(event: HookEvent, session: Session | undefined, home: 
 
 export function dispatchHook(event: HookEvent, session: Session | undefined, home: string, notify: () => void,
 	update: (event: AgentActivityEvent, reply?: string) => void): void {
-	const completion = event.notificationType === 'task_complete';
+	const completion = event.notificationType === 'task_complete' && !notificationOnly(session);
 	const at = event.loggedAtMs;
 	if (completion && at !== undefined && session?.settlement?.seen(at)) return;
 	if (session?.startupScreen && completion) return;

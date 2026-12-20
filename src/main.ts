@@ -147,8 +147,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
 			const session = this.sessionManager.getSession(sessionId);
-			if (!session || session.startupScreen) return;
+			if (!session || session.startupScreen) return false;
 			const activity = screenActivity(session, event);
+			if (!activity && (event.kind === 'screen' ||
+				(event.kind === 'activity_update' && session.titleState === 'blocked'))) return false;
 			if (activity) this.sessionManager.updateSessionActivity(sessionId, activity);
 			if (event.kind === 'action_needed') {
 				this.notificationStore.addNotification(

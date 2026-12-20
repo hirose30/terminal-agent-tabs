@@ -33,7 +33,7 @@ export const grok: Definition = {
 		{ id: 'permission', priority: 40, region: 'title', all: [suffix, /^⚠️? Action required - /], outcome: { type: 'title', state: 'blocked' } },
 		{ id: 'spinner', priority: 30, region: 'title', all: [suffix, spinner], outcome: { type: 'title', state: 'working', clean: spinner } },
 		{ id: 'busy', priority: 20, region: 'title', all: [suffix, /^- /], outcome: { type: 'title', state: 'working' } },
-		{ id: 'idle', priority: 10, region: 'title', all: [suffix], outcome: { type: 'title', state: 'idle' } }
+		{ id: 'idle', priority: 10, region: 'title', all: [suffix], outcome: { type: 'title', state: 'idle', clearsBlocked: true } }
 	],
 	screens: [
 		{

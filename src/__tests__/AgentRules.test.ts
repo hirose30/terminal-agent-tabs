@@ -91,3 +91,24 @@ describe('rendered state', () => {
 		monitor.destroy();
 	});
 });
+
+it('plain Grok title clears a permission prompt cancelled by Ctrl+C', () => {
+	expect(titleResult(agents.grok.titles, 'task - grok').clearsBlocked).toBe(true);
+});
+
+it('retries a composer rejected by a startup or title guard', () => {
+	vi.useFakeTimers();
+	const monitor = new OutputMonitor();
+	try {
+		const accept = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+		monitor.onEvent(accept);
+		for (let i = 0; i < 3; i++) {
+			monitor.feed('tab', 'frame', { profile: 'grok', hooks: false, getVisibleText: () => screens['grok-idle'] });
+			vi.advanceTimersByTime(250);
+		}
+		expect(accept).toHaveBeenCalledTimes(2);
+	} finally {
+		monitor.destroy();
+		vi.useRealTimers();
+	}
+});

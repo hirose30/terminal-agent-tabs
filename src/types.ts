@@ -90,6 +90,9 @@ export interface Session {
 	settlement?: import('./TurnSettlement').TurnSettlement;
 	startupScreen?: string;
 	titleState?: AgentActivityState;
+	/** Enter is tentative until a working signal confirms the turn. */
+	pendingEnterAt?: number;
+	turnStartedAt?: number;
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;

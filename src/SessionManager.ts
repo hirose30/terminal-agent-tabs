@@ -257,7 +257,7 @@ export class SessionManager {
 		const relay = path.join(this.pluginDir, 'resources', 'hook-relay.py');
 		const log = this.plugin.getEffectiveHookEventsFilePath();
 		const strategy = agents[kind].hooks;
-		let capabilities = launchCapabilities(kind, settings, !strategy?.args || fs.existsSync(relay), profile);
+		let capabilities = launchCapabilities(kind, settings, !strategy || fs.existsSync(relay), profile);
 		try {
 			const prepared = prepareManagedHooks(kind, capabilities.hooks, os.homedir(), relay, log);
 			Object.assign(env, prepared.env);
@@ -537,7 +537,7 @@ export class SessionManager {
 			exitCode: null,
 			createdAt: new Date(),
 			cliId: profile.id,
-			conversation: capabilities.capture === 'hook' ? conversation : undefined,
+			conversation: capabilities.hooks && agents[kind].capture === 'hook' ? conversation : undefined,
 			runtime,
 			supportsResume: launchCommand.supportsResume,
 			launchCwd,
@@ -786,9 +786,8 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
-				if (data.includes('\r')) {
-					session.settlement?.cancel();
-					session.titleState = undefined;
+				if (!session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
+					session.pendingEnterAt = Date.now();
 				}
 				session.runtime?.input(session, data);
 			} catch {
@@ -840,7 +839,7 @@ export class SessionManager {
 		} else {
 			this.updateSessionActivity(id, 'screen-unblocked');
 			// Some TUIs leave the idle title unchanged across dismissal.
-			if (session.titleState === 'idle' && session.capabilities?.readiness) this.updateSessionActivity(id, 'osc-idle');
+			if (session.capabilities?.readiness) this.updateSessionActivity(id, 'osc-idle');
 		}
 	}
 

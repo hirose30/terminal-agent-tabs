@@ -1,13 +1,14 @@
+import { TurnSettlement } from '../TurnSettlement';
 import { appendFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodexCompletion } from '../agents/CodexCompletion';
 
-function line(ms: number) {
+function line(ms: number, turnId?: string) {
 	return JSON.stringify({
 		timestamp: new Date(ms).toISOString(), type: 'event_msg',
-		payload: { type: 'task_complete', last_agent_message: 'reply ' + ms },
+		payload: { type: 'task_complete', turn_id: turnId, last_agent_message: 'reply ' + ms },
 	}) + '\n';
 }
 
@@ -27,6 +28,13 @@ describe('Codex completion notifications', () => {
 		expect(await monitor.poll(file, 1300)).toEqual([]);
 		appendFileSync(file, line(1200).slice(25) + line(1500));
 		expect(await monitor.poll(file, 1600)).toEqual(['reply 1200', 'reply 1500']);
+		expect(await monitor.poll(file, 1700)).toEqual([]);
+	});
+
+	it('uses turn IDs when timestamps or reply text collide', async () => {
+		appendFileSync(file, line(1200, 'a') + line(1200, 'b') + line(1300, 'a'));
+		expect(await monitor.poll(file, 1600)).toEqual(['reply 1200', 'reply 1200']);
+		appendFileSync(file, line(1400, 'b'));
 		expect(await monitor.poll(file, 1700)).toEqual([]);
 	});
 
@@ -63,5 +71,21 @@ describe('Codex completion notifications', () => {
 		monitor.title(true, 5200);
 		appendFileSync(file, line(5500));
 		expect(await monitor.poll(file, 5600)).toEqual(['reply 5500']);
+	});
+
+	it('alerts for both distinct turns in a single rollout poll', async () => {
+		vi.useFakeTimers();
+		try {
+			appendFileSync(file, line(1200) + line(1200) + line(1500));
+			const settlement = new TurnSettlement({ settleMs: 200, maxSettleMs: 1500 });
+			const alerts: string[] = [];
+			for (const message of await monitor.poll(file, 1600)) {
+				settlement.notify(() => alerts.push(message));
+			}
+			vi.advanceTimersByTime(200);
+			expect(alerts).toEqual(['reply 1200', 'reply 1500']);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

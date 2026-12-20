@@ -2,6 +2,7 @@ import { schedule } from './Timer';
 export interface SettleTiming {
 	settleMs: number;
 	maxSettleMs: number;
+	footer?: RegExp;
 }
 
 interface Pending {
@@ -9,7 +10,7 @@ interface Pending {
 	signal: number;
 	idle?: () => void;
 	stop?: () => void;
-	notify?: () => void;
+	notifications: Set<() => void>;
 	waitForIdle?: boolean;
 }
 
@@ -28,6 +29,7 @@ export class TurnSettlement {
 	constructor(private timing: SettleTiming) {}
 
 	render(text: string): void {
+		if (this.timing.footer) text = text.replace(this.timing.footer, '$1');
 		if (this.closed || text === this.text) return;
 		this.text = text;
 		this.changed = Date.now();
@@ -39,7 +41,7 @@ export class TurnSettlement {
 	seen(at: number): boolean { return at <= this.lastStop; }
 
 	idle(commit: () => void): void {
-		if (this.closed || this.pending?.idle || this.hasStop) return;
+		if (this.closed || this.pending?.idle) return;
 		const now = Date.now();
 		const pending = this.begin(now);
 		pending.signal = now;
@@ -49,6 +51,7 @@ export class TurnSettlement {
 
 	stop(at: number, commit: () => void): void {
 		if (this.closed || this.seen(at)) return;
+		if (this.hasStop) this.flush();
 		this.lastStop = at;
 		const pending = this.begin(at);
 		pending.cap = Math.min(pending.cap, at + this.timing.maxSettleMs);
@@ -60,9 +63,19 @@ export class TurnSettlement {
 	notify(callback: () => void, waitForIdle = false): void {
 		if (this.closed) return;
 		const pending = this.begin(Date.now());
-		pending.notify ??= callback;
+		// The rollout cursor and Stop watermark already filter replay by turn.
+		pending.notifications.add(callback);
 		pending.waitForIdle = waitForIdle;
 		this.schedule();
+	}
+
+	flush(): void {
+		const pending = this.pending;
+		if (!pending) return;
+		this.cancel();
+		pending.stop?.();
+		pending.idle?.();
+		for (const notify of pending.notifications) notify();
 	}
 
 	cancel(): void {
@@ -80,7 +93,7 @@ export class TurnSettlement {
 
 	private begin(at: number): Pending {
 		const signal = Math.min(at, Date.now());
-		return this.pending ??= { signal, cap: signal + this.timing.maxSettleMs };
+		return this.pending ??= { notifications: new Set(), signal, cap: signal + this.timing.maxSettleMs };
 	}
 
 	private schedule(): void {
@@ -95,9 +108,7 @@ export class TurnSettlement {
 		// Even a late poll commits on the next tick so its notification can join.
 		this.timer = schedule(() => {
 			if (this.pending !== pending) return;
-			this.cancel();
-			(pending.stop ?? pending.idle)?.();
-			pending.notify?.();
+			this.flush();
 		}, Math.max(0, deadline - Date.now()));
 	}
 }

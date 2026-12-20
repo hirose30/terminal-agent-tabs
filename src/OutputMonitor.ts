@@ -18,7 +18,8 @@ export type OutputEvent =
 	| { kind: 'task_complete'; message: string }
 	| { kind: 'status_update'; message: string };
 
-export type OutputEventCallback = (sessionId: string, event: OutputEvent) => void;
+/** Return false to retry a guarded event on the next sample. */
+export type OutputEventCallback = (sessionId: string, event: OutputEvent) => boolean | void;
 
 /** CLI-specific visible-screen rules. Unknown CLIs keep the legacy text checks only. */
 export type OutputDetectionProfile = import('./AgentProfile').ResolvedAgentKind | 'generic';
@@ -27,7 +28,7 @@ export interface OutputFeedContext {
 	profile: OutputDetectionProfile;
 	hooks?: boolean;
 	/** Report prompt transitions separately from debounced notifications. */
-	onPrompt?: (blocked: boolean) => void;
+	onPrompt?: (blocked: boolean) => boolean | void;
 	/** Read the current active xterm screen after output has settled. */
 	getVisibleText?: () => string;
 }
@@ -123,9 +124,14 @@ export class OutputMonitor {
 	}
 
 	/** Throttle with a trailing sample of the parsed screen, even during streaming. */
-	sample(sessionId: string): void {
+	sample(sessionId: string, rendered?: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
-		if (!buf || buf.sampleTimer) return;
+		if (!buf) return;
+		// Preserve even a single parsed working frame between trailing samples.
+		if (rendered !== undefined && !buf.hooks && !definition(buf.profile).screenDelayMs) {
+			this.checkPatterns(sessionId, false, rendered);
+		}
+		if (buf.sampleTimer) return;
 		buf.sampleTimer = schedule(() => {
 			buf.sampleTimer = null;
 			this.checkPatterns(sessionId, false);
@@ -145,54 +151,58 @@ export class OutputMonitor {
 		this.sessionBuffers.delete(sessionId);
 	}
 
-	private checkPatterns(sessionId: string, settled: boolean): void {
+	private checkPatterns(sessionId: string, settled: boolean, rendered?: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
 		if (!buf) return;
 		let text = '';
 		try {
-			text = buf.getVisibleText?.() ?? '';
+			text = rendered ?? buf.getVisibleText?.() ?? '';
 		} catch {
 			// The tab may have closed while the sample was pending.
 		}
 		const agent = definition(buf.profile);
 		const recent = buf.lastLines.join('\n');
-		const input = regions(buf.getVisibleText ? text : recent, recent);
+		const input = regions(rendered ?? (buf.getVisibleText ? text : recent), recent);
 		const rule = matchRule(agent.screens, input, buf.hooks);
 		const outcome = rule?.outcome;
+		if (rendered !== undefined && !(outcome?.type === 'screen' && outcome.state === 'working')) return;
 		const blocked = outcome?.type === 'screen' && outcome.state === 'blocked';
 		if (agent.screenDelayMs && !settled) {
 			// Prompt state can change during redraws. Preserve the original
 			// quiet threshold for the notification and sound.
-			if (!!buf.sampledPrompt !== blocked) buf.onPrompt?.(blocked);
+			if (!!buf.sampledPrompt !== blocked && buf.onPrompt?.(blocked) === false) return;
 			buf.sampledPrompt = blocked;
 			return;
 		}
-		const wasBlocked = buf.blocked;
-		buf.blocked = blocked;
-		if (wasBlocked && !blocked && outcome?.type !== 'screen') {
-			this.emit(sessionId, { kind: 'activity_update', agentActivity: 'unblocked' });
+		if (buf.blocked && !blocked && outcome?.type !== 'screen') {
+			if (!this.emit(sessionId, { kind: 'activity_update', agentActivity: 'unblocked' })) return;
+			buf.blocked = false;
 		}
 		const key = rule?.id ?? '';
 		if (key === buf.lastNotifiedPattern) return;
-		buf.lastNotifiedPattern = key;
+		let accepted = true;
 		if (outcome?.type === 'notify') {
-			this.emit(sessionId, { kind: outcome.notification, message: buf.lastLine });
+			accepted = this.emit(sessionId, { kind: outcome.notification, message: buf.lastLine });
 		} else if (outcome?.type === 'screen') {
 			if (outcome.state === 'blocked') {
 				const pattern = outcome.message;
 				const message = typeof pattern === 'string' ? pattern
 					: pattern && (input.lines.match(pattern)?.[0] ?? input.flat.match(pattern)?.[0]);
-				this.emit(sessionId, { kind: 'action_needed', message: message ?? '', agentActivity: 'blocked' });
+				accepted = this.emit(sessionId, { kind: 'action_needed', message: message ?? '', agentActivity: 'blocked' });
 			} else {
-				this.emit(sessionId, { kind: 'screen', screen: outcome.interrupt ? 'interrupted' : outcome.state });
+				accepted = this.emit(sessionId, { kind: 'screen', screen: outcome.interrupt ? 'interrupted' : outcome.state });
 			}
 		}
+		buf.lastNotifiedPattern = accepted ? key : '';
+		if (accepted) buf.blocked = blocked;
 	}
 
-	private emit(sessionId: string, event: OutputEvent): void {
+	private emit(sessionId: string, event: OutputEvent): boolean {
+		let accepted = true;
 		for (const cb of this.listeners) {
-			try { cb(sessionId, event); } catch { /* ignore */ }
+			try { if (cb(sessionId, event) === false) accepted = false; } catch { /* ignore */ }
 		}
+		return accepted;
 	}
 
 	destroy(): void {

@@ -58,7 +58,7 @@ describe('turn settlement', () => {
 		expect(notify).not.toHaveBeenCalled();
 	});
 
-	it.each(['screen-blocked','hook-blocked','hook-working'] as const)('cancels stale completion on %s', event => {
+	it.each(['screen-blocked','hook-blocked','hook-working'] as const)('protects the new state on %s', event => {
 		const { session, settlement, signal, notify } = launch();
 		signal('hook-stop', 1000);
 		settlement.notify(notify);
@@ -66,8 +66,8 @@ describe('turn settlement', () => {
 		signal(event);
 		vi.advanceTimersByTime(1500);
 		expect(session.agentActivity).toBe(event === 'hook-working' ? 'working' : 'blocked');
-		expect(session.lastTurnEndedAt).toBeUndefined();
-		expect(notify).not.toHaveBeenCalled();
+		expect(session.lastTurnEndedAt?.getTime()).toBe(event === 'hook-working' ? 1000 : undefined);
+		expect(notify).toHaveBeenCalledTimes(event === 'hook-working' ? 1 : 0);
 	});
 
 	it('caps continuous redraws and repeated title idle without inventing a Stop', () => {

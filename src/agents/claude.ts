@@ -6,7 +6,11 @@ import { actions } from './none';
 import { readiness, type Definition } from './definition';
 
 export const claude: Definition = {
-	settle: { settleMs: 1800, maxSettleMs: 4200 },
+	settle: {
+		settleMs: 250, maxSettleMs: 1500,
+		// Ignore the status rows only below a complete, empty Claude composer.
+		footer: /(\n─{3,}\n *❯ *\n─{3,})(?:\n[^\n]*)?\n *⏵⏵ [^\n]*\s*$/
+	},
 	hooks: { args: hookArgs, parse: parseClaude, preTool: preToolUseActivityEvent },
 	reply: 'claude-stop-hook', stopLogging: true, genericWithoutStop: true,
 	kind: 'claude', label: 'Claude', priority: 40, executables: ['claude'], wrappers: ['claude-'], profileIds: ['claude'],

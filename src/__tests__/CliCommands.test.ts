@@ -1,3 +1,7 @@
+import { schedule } from '../Timer';
+import { OutputMonitor } from '../OutputMonitor';
+import { TurnSettlement } from '../TurnSettlement';
+import { applyActivity, screenActivity } from '../ActivitySignals';
 import { launchCapabilities } from '../agents/hooks';
 import { DEFAULT_SETTINGS } from '../types';
 import { describe, expect, it, vi } from 'vitest';
@@ -770,4 +774,44 @@ it.each(['grok', 'agy'] as const)('skips Stop grace and rejects reply for hooks-
 	const params = { id: 'child', since: new Date(ctx.now() - 1).toISOString(), timeout: '0' };
 	expect(parse(await handleWait(ctx, params))).toMatchObject({ settled: true, waitedMs: 0 });
 	expect(parse(await handleReply(ctx, params))).toMatchObject({ error: { code: 'reply_unavailable' } });
+});
+
+it('confirms and settles a hooks-off agy turn entirely between samples', async () => {
+	const monitor = new OutputMonitor();
+	vi.useFakeTimers();
+	try {
+		const target = info({ agentKind: 'agy', agentActivityChangedAt: null });
+		const caps = launchCapabilities('agy', DEFAULT_SETTINGS, false);
+		const session = { agentKind: 'agy', status: 'running', capabilities: caps, agentActivity: 'unknown',
+			settlement: new TurnSettlement({ settleMs: 250, maxSettleMs: 1500 }) } as import('../types').Session;
+		monitor.onEvent((_id, event) => {
+			const signal = screenActivity(session, event);
+			if (signal) applyActivity(session, signal, {}, caps.reply, () => {
+				target.agentActivity = session.agentActivity;
+				target.agentActivityChangedAt = new Date().toISOString();
+			});
+		});
+		const draw = (footer: string) => {
+			const text = '────\n>\n────\n' + footer;
+			monitor.feed('child', 'draw', { profile: 'agy', hooks: false, getVisibleText: () => text });
+			monitor.sample('child', text);
+		};
+		draw('? for shortcuts');
+		vi.advanceTimersByTime(250);
+		const ctx = ctxOver(fakeApi([target]), Date.now());
+		ctx.now = Date.now;
+		ctx.sleep = ms => { vi.advanceTimersByTime(ms); return Promise.resolve(); };
+		ctx.replySource = () => caps.reply;
+		ctx.agentSignalChangedAt = () => session.agentSignalChangedAtMs;
+		vi.advanceTimersByTime(10);
+		schedule(() => draw('esc to cancel'), 20);
+		schedule(() => draw('? for shortcuts'), 60);
+		const send = parse(await handleSend(ctx, { id: 'child', caller: 'parent', text: 'quick' }));
+		expect(send.submitted).toBe(true);
+		expect(parse(await handleWait(ctx, { id: 'child', since: String(send.sentAt), timeout: '1000' })))
+			.toMatchObject({ settled: true, agentActivity: 'idle' });
+	} finally {
+		monitor.destroy();
+		vi.useRealTimers();
+	}
 });

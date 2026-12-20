@@ -15,8 +15,8 @@ export function resumeDefinition(profile: CliProfile): Definition {
 
 export function captureDefinition(profile: CliProfile, hooks: boolean): Definition | undefined {
 	const agent = agents[resolveAgentKind(profile)];
-	if (agent.hooks?.managed && !hooks) return;
 	const capture = agent.runtime ? agent : resumeDefinition(profile);
+	if (capture.capture === 'hook' && !hooks) return;
 	return capture.runtime ? capture : undefined;
 }
 
