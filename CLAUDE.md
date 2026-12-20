@@ -109,3 +109,18 @@ The local config (`eslint.config.mjs`) uses the same plugin version (`eslint-plu
 | `@typescript-eslint/no-floating-promises` | Add `void` before fire-and-forget async calls (e.g. `void this.app.workspace.revealLeaf(leaf)`) |
 | `@typescript-eslint/no-misused-promises` | `onunload()` in Plugin must be `onunload(): void`, not `async onunload()` |
 | `@typescript-eslint/no-unnecessary-type-assertion` | Remove casts after `instanceof` checks |
+
+## Agent conformance check
+
+Run the black-box TAT checks **only against a test vault**, with a dedicated
+test folder. They open real agent tabs and may create files under the root.
+
+```sh
+python3 scripts/agent-check.py --vault <test-vault> --profile <cliId> --root <test-folder>
+```
+
+The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted
+test folder. Fresh-folder confirmations are left unanswered. Use `--only K1,C1`
+to select checks, `--slow` for S5 or `--with-trial --callee <cliId>` for A1.
+S3 (sidebar checkmark and sound) and R1 (two conversations after reload)
+require manual verification.
