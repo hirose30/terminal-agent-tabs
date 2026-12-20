@@ -32,7 +32,7 @@ export type SessionListDensity = 'compact' | 'normal';
 /**
  * Tier1 logical-resume strategy for a CLI profile (Phase 2).
  * - 'assign-id': assign a deterministic --session-id on launch, resume it by id (Claude).
- * - 'continue-latest': resume the most recent session scoped to the cwd (Codex).
+ * - 'continue-latest': resume by ID or use the cwd picker on restore and latest on API resume (Codex).
  * - 'none': no automatic resume (plain shells / unknown CLIs).
  * Optional + inferred from the executable when unset, so existing profiles keep working.
  */

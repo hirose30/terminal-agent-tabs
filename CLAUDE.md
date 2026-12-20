@@ -72,12 +72,12 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | File | What's tested |
 |------|--------------|
 | `agents/rules.ts` | `AgentRules.test.ts` covers precedence, captured screens, hooks-off replay, prompt sampling and notification delay. |
-| `agents/hooks.ts`, `agents/resume.ts` | `AgentLaunch.test.ts` covers launch flags, environment isolation, hook routing, resume arguments and capture overrides. |
+| `agents/hooks.ts`, `agents/resume.ts` | `AgentLaunch.test.ts` covers launch flags, Codex picker restores and API resumes, environment isolation, hook routing, resume arguments and capture overrides. |
 | `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers immediate title and Stop transitions, interrupts, redraw caps, newer prompts and teardown. |
 | `agents/AgyAgent.ts` | `AgyAgent.test.ts` covers hook installation and relay isolation, Stop reasons, approval and interruption screens, per-tab UUID persistence and 300-line `agy-transcript` replies. Public API and CLI tests cover required agy `resumeId`, readiness and submission. |
 | `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind including Grok and agy executables, paths, IDs and wrappers, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
-| `agents/CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
+| `agents/CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, ID-less resumes across creation dates, late picker choices and completion delivery, date ranges, metadata size, configured sessions directory isolation |
 | `OscParser.ts` | OSC sequence parsing, split-chunk buffering, reset, per-agent title activity |
 | `TerminalKeys.ts` | `TerminalKeys.test.ts` covers shortcut bytes, settings, platform, modifiers, IME and event phases |
 | `AgentReadiness.ts` | First idle title, output quiet period, redraw cap, startup spinners, blocked and Stop signals and unsupported kinds |
@@ -94,7 +94,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 | `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
 | `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, quick turns during title fallback, forward reads across large appends, repeated polls and rewinds |
-| `SessionManager.ts` | `SessionSignals.test.ts` covers picker navigation, answers across resumed spinners, consecutive approvals, field edits below old approvals, brief composers after digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
+| `SessionManager.ts` | `SessionSignals.test.ts` covers Codex resume picker readiness, picker navigation, answers across resumed spinners, consecutive approvals, field edits below old approvals, brief composers after digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
 
 Tests live in `src/__tests__/`. Use manual UAT for views, plugin lifecycle and real terminal sessions.
 

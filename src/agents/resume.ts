@@ -53,15 +53,25 @@ export function canRestore(strategy: ResumeStrategy, cwd: string | undefined, co
 	}
 }
 
-export function launchArgs(profile: CliProfile, hooks: string[], mode: StartMode, extra: string[],
+export type LaunchMode = StartMode | 'restore';
+
+export function implicitResume(profile: CliProfile, mode: LaunchMode, agentId?: string) {
+	if (mode === 'new' || agentId || !resumeDefinition(profile).args?.latest) return;
+	return mode === 'restore' ? 'picker' : 'latest';
+}
+
+export function launchArgs(profile: CliProfile, hooks: string[], mode: LaunchMode, extra: string[],
 	key?: string, agentId?: string, conversationId?: string) {
 	const args = [...hooks, ...profile.defaultArgs];
 	const spec = resumeDefinition(profile).args;
 	if (spec?.assign && key) {
-		args.push(mode === 'continue' ? spec.resume : spec.assign, key);
-	} else if (mode === 'continue') {
-		if (spec?.latest) args.push(spec.resume, agentId || spec.latest);
-		else if (spec && !spec.assign) {
+		args.push(mode !== 'new' ? spec.resume : spec.assign, key);
+	} else if (mode !== 'new') {
+		if (spec?.latest) {
+			args.push(spec.resume);
+			if (agentId) args.push(agentId);
+			else if (implicitResume(profile, mode) === 'latest') args.push(spec.latest);
+		} else if (spec && !spec.assign) {
 			if (conversationId) args.push(spec.resume, conversationId);
 		} else if (profile.supportsResume) args.push(...profile.resumeArgs);
 	}

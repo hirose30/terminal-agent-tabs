@@ -58,6 +58,13 @@ describe('resume wiring', () => {
 		expect(launchArgs(cli, [], 'new', [], 'id')).toEqual(['base', assign, 'id']);
 		expect(launchArgs(cli, ['hooks'], 'continue', ['extra'], 'id')).toEqual(['hooks','base',resume,'id','extra']);
 	});
+	it('opens the Codex picker only on restore without a saved ID', () => {
+		const cli = { ...profile, agentKind: 'codex' } as const;
+		expect(launchArgs(cli, [], 'restore', [], 'key')).toEqual(['base', 'resume']);
+		expect(launchArgs(cli, [], 'restore', [], 'key', 'chosen')).toEqual(['base', 'resume', 'chosen']);
+		expect(launchArgs(cli, [], 'continue', [], 'key')).toEqual(['base', 'resume', '--last']);
+		expect(launchArgs(cli, [], 'continue', [], 'key', 'chosen')).toEqual(['base', 'resume', 'chosen']);
+	});
 	it('keeps legacy flags and explicit strategy overrides independent of kind', () => {
 		const cli = { ...profile, agentKind: 'claude', resumeStrategy: 'continue-latest' } as const;
 		expect(captureDefinition(cli, false)?.kind).toBe('codex');

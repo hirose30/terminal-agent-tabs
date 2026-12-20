@@ -21,6 +21,8 @@ An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within 
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
 
+When Obsidian restores a Codex tab, TAT resumes the conversation the tab had. A tab without a saved conversation (tabs saved by earlier versions can lack one) opens Codex's session picker for its folder instead, and the tab shows as waiting for you. Pick the conversation, or press Esc to start a new one; TAT remembers it for the next restore.
+
 Codex tabs show a task completion notification for each completed turn in the conversation file. A recorded interruption ends the turn silently. If the file is unavailable, TAT uses a working-to-idle title change and cannot tell whether the turn was interrupted.
 
 ### Keyboard

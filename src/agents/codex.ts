@@ -39,6 +39,11 @@ export const codex: Definition = {
 		{ id: 'plain', priority: 10, region: 'title', all: [/[\s\S]/], outcome: { type: 'title', state: 'idle', clearsBlocked: true } }
 	],
 	startup: [{
+		id: 'resume-picker', priority: 20, region: 'flat',
+		all: [/\bresume (?:a |an )?(?:previous |existing )?(?:session|conversation|thread)\b/i,
+			/\benter (?:to )?(?:resume|select|confirm)\b|\besc (?:to )?(?:start |new |cancel|quit)/i],
+		outcome: { type: 'startup', kind: 'Confirmation', reason: 'Codex session picker' }
+	}, {
 		id: 'recap', priority: 10, region: 'flat',
 		all: [recap, /[›>]\s*(?:Watch now|Don't ask again)/i, /Watch now\s+[›>]?\s*Don't ask again/i, /\besc dismiss\b/i],
 		outcome: { type: 'startup', kind: 'Announcement', reason: recap }

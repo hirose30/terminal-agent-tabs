@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { CodexRuntime } from '../agents/CodexRuntime';
+import type { Session } from '../types';
 import { readCodexReply } from '../agents/CodexReply';
 import { CodexSessionCapture } from '../agents/CodexSessionCapture';
 
@@ -245,5 +247,127 @@ describe('CodexSessionCapture', () => {
 
 		expect(capture.findNewRolloutId(capture.resolveRealCwd(cwd), sinceMs, new Set(), new Set())).toBe('large-meta');
 		fs.rmSync(cwd, { recursive: true, force: true });
+	});
+});
+
+describe('ID-less Codex resume', () => {
+	const start = new Date(2026, 11, 20, 12).getTime();
+	const old = start - 90 * 86400000;
+	function append(home: string, id: string, at: number) {
+		const file = path.join(dayDir(home, old), 'rollout-' + id + '.jsonl');
+		fs.appendFileSync(file, JSON.stringify({ type: 'event_msg', timestamp: new Date(at).toISOString(),
+			payload: { type: 'task_started' } }) + '\n');
+		fs.utimesSync(file, new Date(at), new Date(at));
+		return file;
+	}
+
+	it('detects an old rollout appended on --last, ignoring touches, other cwds and claims', async () => {
+		const home = makeHome();
+		for (const id of ['chosen', 'busy', 'touch', 'other']) writeRollout(home, id, id === 'other' ? '/' : home, old);
+		const capture = new CodexSessionCapture({ homeDir: home, now: () => start });
+		const launch = capture.prepareLaunch(home, 'latest');
+		const touch = path.join(dayDir(home, old), 'rollout-touch.jsonl');
+		fs.utimesSync(touch, new Date(start + 10), new Date(start + 10));
+		append(home, 'busy', start + 20);
+		append(home, 'other', start + 30);
+		const file = append(home, 'chosen', start + 40);
+		const files = await capture.resumeCandidates(launch);
+		expect(capture.findForLaunch(launch, new Set(['busy']), [], files)).toMatchObject({ id: 'chosen', file });
+		expect(capture.findForLaunch(launch, new Set(['busy', 'chosen']), [], files)).toBeNull();
+		expect(capture.findForLaunch(capture.prepareLaunch(home), new Set())).toBeNull();
+	});
+
+	it('pairs simultaneous pickers by selection time, even when the second polls first', async () => {
+		const home = makeHome();
+		for (const id of ['a', 'b']) writeRollout(home, id, home, old);
+		const capture = new CodexSessionCapture({ homeDir: home, now: () => start });
+		const a = capture.prepareLaunch(home, 'picker');
+		const b = capture.prepareLaunch(home, 'picker');
+		a.selectionMs = start + 60000;
+		append(home, 'a', a.selectionMs + 100);
+		expect(capture.findForLaunch(b, new Set(), [a], await capture.resumeCandidates(b))).toBeNull();
+		b.selectionMs = start + 65000;
+		append(home, 'b', b.selectionMs + 100);
+		const files = await capture.resumeCandidates(b);
+		expect(capture.findForLaunch(b, new Set(), [a], files)?.id).toBe('b');
+		expect(capture.findForLaunch(a, new Set(['b']), [], await capture.resumeCandidates(a))?.id).toBe('a');
+	});
+
+	it('captures the first append even when one record exceeds 64 KiB', async () => {
+		const home = makeHome();
+		writeRollout(home, 'old', home, old);
+		const capture = new CodexSessionCapture({ homeDir: home, now: () => start });
+		const launch = capture.prepareLaunch(home, 'latest');
+		const file = path.join(dayDir(home, old), 'rollout-old.jsonl');
+		fs.appendFileSync(file, JSON.stringify({ type: 'turn_context', timestamp: new Date(start + 500).toISOString(),
+			payload: { padding: 'x'.repeat(70000) } }) + '\n');
+		fs.utimesSync(file, new Date(start + 500), new Date(start + 500));
+		expect(await capture.resumeCandidates(launch)).toMatchObject([{ id: 'old' }]);
+	});
+
+	it('persists a late picker choice once and delivers only the new reply and completion', async () => {
+		const home = makeHome();
+		const root = path.join(home, '.codex', 'sessions');
+		writeRollout(home, 'chosen', home, old);
+		const file = path.join(dayDir(home, old), 'rollout-chosen.jsonl');
+		const finish = (at: number, text: string) => {
+			fs.appendFileSync(file, JSON.stringify({ type: 'event_msg', timestamp: new Date(at).toISOString(),
+				payload: { type: 'task_complete', last_agent_message: text } }) + '\n');
+			fs.utimesSync(file, new Date(at), new Date(at));
+		};
+		finish(old + 5000, 'history');
+		const session = { sessionId: 'tab', createdAt: new Date(start), status: 'running',
+			capabilities: { completion: true, reply: 'codex-transcript' } } as Session;
+		const host = { sessions: new Map([['tab', session]]), debug: vi.fn(), save: vi.fn(), changed: vi.fn(), complete: vi.fn() };
+		const runtime = new CodexRuntime(host);
+		const chosen = vi.fn();
+		vi.useFakeTimers();
+		vi.stubGlobal('window', { setTimeout });
+		try {
+			vi.setSystemTime(start);
+			runtime.prepare(root, home, 'picker')(session, chosen);
+			expect(runtime.startup(session)).toBe('Confirmation: Codex session picker');
+			session.startupScreen = 'Announcement: Your 2026 Codex Recap';
+			runtime.input(session, '\x1b');
+			session.startupScreen = undefined;
+			expect(runtime.startup(session)).toBe('Confirmation: Codex session picker');
+			runtime.title(session, true);
+			runtime.title(session, false);
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(host.complete).not.toHaveBeenCalled();
+			expect(host.save).not.toHaveBeenCalled();
+			runtime.input(session, '\r');
+			expect(runtime.startup(session)).toBeUndefined();
+			await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(1));
+			// Expire the capture window before waking its next poll. Advancing
+			// through every tick races the real filesystem against fake timers.
+			vi.setSystemTime(start + 80000);
+			await vi.advanceTimersByTimeAsync(1000);
+			await vi.waitFor(() => expect(runtime['pendingCaptures'].get(session)?.pollUntil).toBe(0));
+			runtime.input(session, 'quick\r');
+			finish(Date.now() + 10, 'fresh');
+			await vi.waitFor(() => expect(chosen).toHaveBeenCalledWith('chosen'));
+			expect(session).toMatchObject({ agentSessionId: 'chosen', transcriptPath: file });
+			expect(host.save).toHaveBeenCalledOnce();
+			expect(await runtime.read(session)).toMatchObject({ text: 'fresh' });
+			await vi.advanceTimersByTimeAsync(1500);
+			await vi.waitFor(() => expect(host.complete).toHaveBeenCalledOnce());
+			expect(host.complete).toHaveBeenCalledWith(session, 'fresh', expect.any(Number));
+			expect(host.debug).not.toHaveBeenCalled();
+		} finally {
+			host.sessions.clear();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it('captures a fresh conversation after leaving a long-lived picker', async () => {
+		const home = makeHome();
+		let now = start;
+		const capture = new CodexSessionCapture({ homeDir: home, now: () => now });
+		const launch = capture.prepareLaunch(home, 'picker');
+		launch.selectionMs = now += 60000;
+		writeRollout(home, 'new', home, now + 10);
+		expect(capture.findForLaunch(launch, new Set(), [], await capture.resumeCandidates(launch))?.id).toBe('new');
 	});
 });
