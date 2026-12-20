@@ -1,4 +1,3 @@
-import { screenActivity } from './ActivitySignals';
 import { readIds } from './agents/ids';
 import { Plugin, WorkspaceLeaf, Notice, FuzzySuggestModal, App, Editor, FileSystemAdapter } from 'obsidian';
 import * as fs from 'fs';
@@ -147,12 +146,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
-			const session = this.sessionManager.getSession(sessionId);
-			if (!session || session.startupScreen) return false;
-			const activity = screenActivity(session, event, () => { void this.hookEventMonitor.poll(); });
-			if (!activity && (event.kind === 'screen' ||
-				(event.kind === 'activity_update' && session.titleState === 'blocked'))) return false;
-			if (activity) this.sessionManager.updateSessionActivity(sessionId, activity);
+			if (!this.sessionManager.acceptOutput(sessionId, event, () => { void this.hookEventMonitor.poll(); })) return false;
 			if (event.kind === 'action_needed') {
 				this.notificationStore.addNotification(
 					sessionId, 'action_needed', 'Action Needed', event.message, 'terminal'

@@ -30,14 +30,22 @@ KNOBS = {
     "grok": (12, TASK),
     "agy": (12, TASK),
 }
-PROTECTED = re.compile(
+STARTUP_GUARD = re.compile(
     r"\btrust(?:ed|ing)?\b|yes,? proceed|sign[ -]?in|log[ -]?in|authenticat|consent|"
     r"(?<!/)\bpermissions?\b|\bapprove\b|accept (?:the )?terms|continue\?|\by/n\b|press enter|select an? (?:option|account)|"
     r"do you want to|would you like to|allow .+\?|confirm\b|信頼|ログイン|同意",
     re.IGNORECASE,
 )
+# Passive workspace and permission labels are common in an idle footer.
+PROTECTED = re.compile(
+    r"\btrust\b[^\n]*\?|yes,? (?:i trust|proceed)|do you trust|"
+    r"requesting permission|permission (?:required|requested)|grant (?:these )?permissions?\?|"
+    r"do you want to|would you like to|allow .+\?|continue\?|accept (?:the )?terms|"
+    r"press enter|enter (?:to )?confirm|\by/n\b|select an? (?:option|account)|信頼しますか",
+    re.IGNORECASE,
+)
 CONFIRM = re.compile(
-    PROTECTED.pattern + r"|Codex Recap|watch now|enter (?:to )?select|type to continue",
+    STARTUP_GUARD.pattern + r"|Codex Recap|watch now|enter (?:to )?select|type to continue",
     re.IGNORECASE,
 )
 ANNOUNCEMENTS = {
@@ -90,6 +98,11 @@ def turn_content(screen):
                 end += 1
             if (sum(bool(line.strip()) for line in lines[end:]) <= 2
                     and any(line.strip() == EXPECTED[-1] for line in lines[:i])):
+                if (i >= 2 and lines[i].lstrip().startswith("❯")
+                        and re.fullmatch(r"\s*─{3,}\s*", lines[i - 1])
+                        and re.fullmatch(r"\s+◉\s+\w+\s+·\s+/effort\s*", lines[i - 2])):
+                    del lines[i - 2]
+                    end -= 1
                 return "\n".join(lines[:end])
             break
     return screen
@@ -106,7 +119,7 @@ def ticks(seconds):
 
 
 def announcement(kind, screen):
-    if PROTECTED.search(screen) or APPROVAL.search(screen):
+    if STARTUP_GUARD.search(screen) or APPROVAL.search(screen):
         return None
     text = " ".join(screen.replace("’", "'").split())
     for markers in ANNOUNCEMENTS.get(kind, ()):
@@ -131,6 +144,10 @@ def safe(screen):
     )
 
 
+class LateSend(Exception):
+    """The timed prompt needs a fresh tab and a new observation window."""
+
+
 class Check:
     def __init__(self, args):
         self.a = args
@@ -143,11 +160,15 @@ class Check:
             log(key, status, evidence)
 
     def judge(self, key, passed, evidence):
+        # Retain startup results on retry and timing skips during reply checks.
+        if key in self.rows:
+            return
         self.result(key, "PASS" if passed else "FAIL", evidence)
 
-    def call(self, action, **flags):
+    def call(self, action, *, measure_send=False, **flags):
         args = ["obsidian-cli", f"vault={self.a.vault}", "terminal-agent-tabs:" + action]
         args.extend(k if v is True else f"{k}={v}" for k, v in flags.items())
+        timed_out = False
         # run() kills (SIGKILL on POSIX) and reaps on timeout. Keep flushed JSON.
         try:
             raw = subprocess.run(
@@ -159,6 +180,7 @@ class Check:
             ).stdout
         except subprocess.TimeoutExpired as exc:
             log(action, "timed out, killed")
+            timed_out = measure_send
             raw = exc.stdout or b""
         for line in raw.splitlines():
             try:
@@ -166,7 +188,11 @@ class Check:
             except ValueError:
                 continue
             if isinstance(obj, dict):
+                if timed_out:
+                    obj["_timed_out"] = True
                 return obj
+        if timed_out:
+            return {"_timed_out": True}
         raise RuntimeError(action + " returned no JSON: " + raw[:120].decode(errors="replace"))
 
     def sessions(self):
@@ -260,7 +286,7 @@ class Check:
                 require(self.call("send", caller=CALLER, id=self.sid, key="esc"))
                 for _ in ticks(5):
                     current = self.read()
-                    if safe(current["text"]) or PROTECTED.search(current["text"]):
+                    if safe(current["text"]) or STARTUP_GUARD.search(current["text"]):
                         break
             return False, evidence, current["text"]
         if not ready or not usable or extra:
@@ -291,6 +317,13 @@ class Check:
             )
 
     def regular(self):
+        try:
+            return self.regular_attempt(retry=False)
+        except LateSend:
+            log("Timed send hung, retrying once in a fresh tab")
+            return self.regular_attempt(retry=True)
+
+    def regular_attempt(self, retry):
         folder = self.a.cwd or self.a.root / "work"
         if folder.is_symlink():
             raise RuntimeError("refusing a symlink as the working folder")
@@ -306,7 +339,17 @@ class Check:
             if self.ids.intersection({"S1", "S2", "C2", "C3", "C4"}) or (
                 "S5" in self.ids and self.a.slow
             ):
-                sent = self.call("send", caller=CALLER, id=self.sid, text=PROMPT)
+                measure = bool(self.ids.intersection({"S1", "S2", "C3"}))
+                sent = self.call("send", caller=CALLER, id=self.sid, text=PROMPT, measure_send=measure)
+                late = sent.get("_timed_out")
+                if late and not retry:
+                    raise LateSend
+                if late:
+                    reason = "send timed out twice, observation started too late"
+                    for key in ("S1", "S2", "C3"):
+                        self.result(key, "SKIP", reason)
+                    if "ok" not in sent:
+                        return reason
                 self.judge(
                     "C2",
                     sent.get("ok") and sent.get("submitted") is True,
@@ -314,9 +357,8 @@ class Check:
                 )
                 if not sent.get("sentAt") or not sent.get("ok"):
                     return "send failed: " + code(sent)
-                if not self.ids.intersection({"S1", "S2", "S4", "C3", "C4", "C5"}) and not (
-                    self.a.slow and "S5" in self.ids
-                ):
+                if not ((measure and not late) or self.ids.intersection({"S4", "C4", "C5"})
+                        or (self.a.slow and "S5" in self.ids)):
                     return
                 if not self.turn(sent["sentAt"]):
                     return "no confirmed screen end"
@@ -357,7 +399,7 @@ class Check:
                 log(f"Stable final line +{end:.2f}s")
             # Snapshot wait without blocking the next list/read pair. Retain the
             # first settlement so a later idle sample cannot hide an early one.
-            if "C3" in self.ids and wait is None:
+            if "C3" in self.ids and "C3" not in self.rows and wait is None:
                 w = self.call("wait", id=self.sid, since=sent, timeout=0)
                 if w.get("settled") or not w.get("ok"):
                     wait = (now() - start, w)

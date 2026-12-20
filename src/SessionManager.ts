@@ -19,8 +19,9 @@ import { TurnSettlement } from './TurnSettlement';
 import { startupScreen } from './StartupScreen';
 import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
-import { applyActivity, type ActivityOptions } from './ActivitySignals';
-import { countBlockedSessions } from './AgentActivity';
+import type { OutputEvent } from './OutputMonitor';
+import { applyActivity, screenActivity, type ActivityOptions } from './ActivitySignals';
+import { countBlockedSessions, isPromptAnswer } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
 	Session,
@@ -782,8 +783,10 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
-				// xterm also writes focus reports when a tab gains or loses focus.
-				if (data && data !== '\x1b[I' && data !== '\x1b[O') session.lastInputAt = Date.now();
+				if (isPromptAnswer(data)) {
+					session.lastInputAt = Date.now();
+					this.plugin.outputMonitor.answerPrompt(sessionId);
+				}
 				// A hooks-off working frame can supersede the pre-submit idle title.
 				if (!session.capabilities?.hooks && session.titleState === 'idle' && !session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
 					session.titleState = undefined;
@@ -801,6 +804,17 @@ export class SessionManager {
 			session.terminal = terminal;
 			session.fitAddon = fitAddon;
 		}
+	}
+
+	/** A rejected sample must remain eligible for the next redraw. */
+	acceptOutput(id: string, event: OutputEvent, pollHooks?: () => void): boolean {
+		const session = this.sessions.get(id);
+		if (!session || session.startupScreen) return false;
+		const activity = screenActivity(session, event, pollHooks);
+		if (activity) this.updateSessionActivity(id, activity);
+		else if (event.kind === 'screen' || (event.kind === 'action_needed' && event.agentActivity === 'blocked')
+			|| (event.kind === 'activity_update' && session.titleState === 'blocked')) return false;
+		return true;
 	}
 
 	applyHook(id: string, event: HookEvent, notify: () => void): void {
@@ -829,6 +843,8 @@ export class SessionManager {
 		if (!session || session.status !== 'running') return;
 		session.settlement?.render(text);
 		const screen = startupScreen(text);
+		if (!screen && session.capabilities?.hooks && session.blockedByHookAt === undefined
+			&& agents[session.agentKind].visiblePrompt?.test(text)) session.promptShownAt ??= Date.now();
 		if (screen === session.startupScreen) return;
 		session.startupScreen = screen;
 		session.readiness = undefined;

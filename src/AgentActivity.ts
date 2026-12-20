@@ -103,6 +103,13 @@ export function isBlockedClearingInput(data: string): boolean {
 	return (data !== '\x1b\r' && data.includes('\r')) || data === '\x1b';
 }
 
+// xterm onData also carries navigation keys, mouse/focus reports and
+// terminal replies. Only an answer can supersede a pending permission.
+export function isPromptAnswer(data: string): boolean {
+	if (data.startsWith('\x1b')) return data === '\x1b' || data.startsWith('\x1b[200~');
+	return data === '\x03' || data.includes('\r') || /[^\p{Cc}]/u.test(data);
+}
+
 /**
  * Count sessions whose agent is waiting on the user right now. Drives the
  * dock badge: "how many prompts are blocked on me" is actionable, unlike an

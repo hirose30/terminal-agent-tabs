@@ -1,3 +1,4 @@
+import { OutputMonitor } from '../OutputMonitor';
 import type { CodexRuntime } from '../agents/CodexRuntime';
 import { screenActivity } from '../ActivitySignals';
 import { prepareManagedHooks } from '../ManagedHooks';
@@ -23,7 +24,7 @@ function tab(agentKind: Session['agentKind'] = 'claude', hooks = true) {
 	const notifyTerminal = vi.fn();
 	const manager = Object.assign(Object.create(SessionManager.prototype), {
 		runtimes: new Map(), pluginDir: '/missing-tat-plugin', changeListeners: new Set(), sessions: new Map([['tab', session]]),
-		plugin: { settings: DEFAULT_SETTINGS, app: { vault: { getName: () => 'test' } },
+		plugin: { outputMonitor: new OutputMonitor(), settings: DEFAULT_SETTINGS, app: { vault: { getName: () => 'test' } },
 			getEffectiveHookEventsFilePath: () => '/log', notifyTerminal }
 	}) as SessionManager;
 	const notify = vi.fn();
@@ -677,6 +678,7 @@ it('lets a Stop after a picker supersede a buffered spinner', () => {
 	manager.updateSessionActivity('tab', 'hook-blocked', { hook: true, loggedAtMs: 1000 });
 	stop(1400);
 	expect(session.agentActivity).toBe('idle');
+	expect(session.observedAt).toBe(1500);
 });
 
 it.each(['claude', 'grok'] as const)('holds a polled %s permission through trailing titles until input', kind => {
@@ -712,4 +714,160 @@ it('keeps a busy Grok title after Enter answers a permission before polling', ()
 	expect(session.agentActivity).toBe('working');
 	expect(session.agentSignalChangedAtMs).toBe(1220);
 	expect(notify).toHaveBeenCalledOnce();
+});
+
+it.each(['before', 'after'])('keeps the Claude picker blocked through navigation %s polling', order => {
+	for (const input of ['\x1b[B', '\x1bOA', '\x1b[H', '\x1b[F', '\x1b[5~', '\x1b[6~', '\t', '\x1b[Z',
+		'\x01', '\x05', '\x1bb', '\x1b[I', '\x1b[O', '\x1b[<0;10;20M', '\x1b[M !!', '\x1b[?1;2c', '\x1b[1;2R', '\x1b]10;rgb:ff/ff/ff\x07', '\x1b\r']) {
+		const { manager, session, notify } = tab();
+		const poll = () => manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use',
+			tool_name: 'AskUserQuestion', tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+		if (order === 'after') poll();
+		vi.setSystemTime(1200);
+		manager.writeToSession('tab', input);
+		vi.setSystemTime(1500);
+		if (order === 'before') poll();
+		manager.updateSessionActivity('tab', 'osc-working');
+		expect(session.agentActivity, JSON.stringify(input)).toBe('blocked');
+		expect(notify).not.toHaveBeenCalled();
+	}
+});
+
+it.each(['\x03', '1', 'あ', ' ', '\x1b[200~answer\x1b[201~'])('accepts %j as answer evidence', input => {
+	const { manager, session } = tab();
+	vi.setSystemTime(1100);
+	manager.writeToSession('tab', input);
+	manager.updateSessionActivity('tab', 'hook-blocked', { hook: true, loggedAtMs: 1000 });
+	expect(session.agentActivity).toBe('working');
+});
+
+it.each(['Stop', 'UserPromptSubmit'])('delivers an older permission without undoing %s', event => {
+	const { manager, session, notify, stop } = tab(event === 'Stop' ? 'claude' : 'grok');
+	vi.setSystemTime(1500);
+	if (event === 'Stop') stop(1400);
+	else manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'grok', hook_event_name: event,
+		tat_session_id: 'tab', tat_logged_at: 1400 }))!, notify);
+	const hook = event === 'Stop' ? { hook: 'Notification' } : { hook: 'grok', hook_event_name: 'Notification' };
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ ...hook, notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	expect(notify).toHaveBeenCalledTimes(event === 'Stop' ? 2 : 1);
+	expect(session.agentActivity).toBe(event === 'Stop' ? 'idle' : 'working');
+	expect(session.observedAt).toBe(1400);
+});
+
+it.each(['1', '\r'])('honors Grok answer %j before the relay starts', input => {
+	const { manager, session, notify } = tab('grok');
+	manager.updateSessionActivity('tab', 'osc-blocked');
+	vi.setSystemTime(1050);
+	if (input === '\r') manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', input);
+	manager.updateSessionActivity('tab', 'osc-working');
+	vi.setSystemTime(1500);
+	const permission = (tat_logged_at: number) => manager.applyHook('tab', parseHookLine(JSON.stringify({
+		hook: 'grok', hook_event_name: 'Notification', notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at }))!, notify);
+	permission(1100);
+	expect(notify).toHaveBeenCalledOnce();
+	expect(session.agentActivity).toBe('working');
+	permission(1450);
+	expect(session.agentActivity).toBe('blocked');
+});
+
+it.each(['picker', 'screen signal'])('keeps a visible Claude %s cancelled before the relay starts', source => {
+	const { manager, session, notify } = tab();
+	manager.updateSessionActivity('tab', 'osc-idle');
+	if (source === 'screen signal') manager.updateSessionActivity('tab', 'screen-blocked');
+	else manager.checkStartupScreen('tab', 'Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel');
+	vi.setSystemTime(1050);
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\x1b');
+	manager.checkStartupScreen('tab', '────\n❯\n────');
+	vi.setSystemTime(1500);
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'Notification', notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at: 1100 }))!, notify);
+	expect(session.agentActivity).toBe('idle');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it('keeps Grok idle across a delayed permission at the StopFailure timestamp', () => {
+	const { manager, session, notify } = tab('grok');
+	for (const hook_event_name of ['StopFailure', 'Notification']) {
+		manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'grok', hook_event_name,
+			tat_session_id: 'tab', notification_type: 'permission_prompt', tat_logged_at: 1000 }))!, notify);
+	}
+	expect(session.agentActivity).toBe('idle');
+	expect(notify).toHaveBeenCalledOnce();
+});
+
+it.each(['2', '3', '\t'])('requires both an answer and the returning Claude composer after %j', input => {
+	const { manager, session } = tab();
+	const monitor = manager['plugin'].outputMonitor;
+	monitor.onEvent((_id, event) => {
+		const signal = screenActivity(session, event);
+		if (signal) manager.updateSessionActivity('tab', signal);
+	});
+	manager.updateSessionActivity('tab', 'hook-blocked', { hook: true, loggedAtMs: 1000 });
+	vi.setSystemTime(1100);
+	manager.writeToSession('tab', input);
+	manager.updateSessionActivity('tab', 'osc-idle');
+	expect(session.agentActivity).toBe('blocked');
+	const text = 'Declined\n────\n❯\n────\n  ⏵⏵ auto mode on';
+	manager.checkStartupScreen('tab', text);
+	monitor.feed('tab', text, { profile: 'claude', hooks: true, getVisibleText: () => text });
+	vi.advanceTimersByTime(3000);
+	expect(session.agentActivity).toBe(input === '\t' ? 'blocked' : 'idle');
+	expect(session.lastTurnEndedAt).toBeUndefined();
+	monitor.destroy();
+});
+
+it('detects two agy approvals separated by Enter within a single sample interval', () => {
+	const { manager, session } = tab('agy');
+	const monitor = manager['plugin'].outputMonitor;
+	const alerts = vi.fn();
+	monitor.onEvent((_id, event) => {
+		if (!manager.acceptOutput('tab', event)) return false;
+		if (event.kind === 'action_needed') alerts();
+	});
+	const draw = (command: string) => {
+		const text = command + '\nRun this command?\n> 1. Yes\n↑/↓ Navigate\nesc to cancel';
+		manager.checkStartupScreen('tab', text);
+		monitor.feed('tab', text, { profile: 'agy', hooks: true, getVisibleText: () => text });
+	};
+	draw('first');
+	manager.writeToSession('tab', '\x1b[A');
+	vi.advanceTimersByTime(250);
+	expect(session.agentActivity).toBe('blocked');
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\r');
+	vi.advanceTimersByTime(10);
+	draw('second');
+	vi.advanceTimersByTime(250);
+	expect(session.agentActivity).toBe('blocked');
+	expect(alerts).toHaveBeenCalledTimes(2);
+	monitor.destroy();
+});
+
+it('retries a dropped agy approval pattern on the next fresh frame', () => {
+	const { manager, session } = tab('agy');
+	const monitor = manager['plugin'].outputMonitor;
+	const alerts = vi.fn();
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		alerts();
+	});
+	const draw = (command: string) => {
+		const text = command + '\nRun this command?\n> 1. Yes\n↑/↓ Navigate\nesc to cancel';
+		manager.checkStartupScreen('tab', text);
+		monitor.feed('tab', text, { profile: 'agy', hooks: true, getVisibleText: () => text });
+	};
+	draw('first');
+	vi.advanceTimersByTime(10);
+	manager.writeToSession('tab', '1');
+	vi.advanceTimersByTime(240);
+	expect(session.agentActivity).toBe('working');
+	draw('second');
+	vi.advanceTimersByTime(250);
+	expect(session.agentActivity).toBe('blocked');
+	expect(alerts).toHaveBeenCalledOnce();
+	monitor.destroy();
 });

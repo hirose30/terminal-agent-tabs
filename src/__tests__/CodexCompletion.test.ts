@@ -50,10 +50,9 @@ describe('Codex completion notifications', () => {
 		expect(parseCodexReply(rows)?.text).toBe('reply 1100');
 	});
 
-	it('uses turn IDs when timestamps or reply text collide', async () => {
-		appendFileSync(file, line(1200, 'a') + line(1200, 'b') + line(1300, 'a'));
+	it('delivers separate turns with identical timestamps and reply text', async () => {
+		appendFileSync(file, line(1200, 'a') + line(1200, 'b'));
 		expect((await monitor.poll(file, 1600)).map(row => row.message)).toEqual(['reply 1200', 'reply 1200']);
-		appendFileSync(file, line(1400, 'b'));
 		expect(await monitor.poll(file, 1700)).toEqual([]);
 	});
 
@@ -108,7 +107,7 @@ describe('Codex completion notifications', () => {
 	});
 
 	it('alerts for both distinct turns in a single rollout poll', async () => {
-		appendFileSync(file, line(1200) + line(1200) + line(1500));
+		appendFileSync(file, line(1200) + line(1500));
 		expect((await monitor.poll(file, 1600)).map(row => row.message)).toEqual(['reply 1200', 'reply 1500']);
 	});
 
@@ -148,16 +147,16 @@ describe('Codex completion notifications', () => {
 		}
 	});
 
-	it('bounds rollout history and ignores repeated polls after 1000 turns', async () => {
+	it('uses only the cursor for repeated polls after 1000 turns', async () => {
 		for (let i = 0; i < 1000; i++) {
 			appendFileSync(file, line(1100 + i, String(i)));
 			if (i % 50 === 49) expect(await monitor.poll(file, 2200)).toHaveLength(50);
 		}
 		expect(await monitor.poll(file, 2300)).toEqual([]);
-		expect(monitor['seenTurns'].size).toBeLessThanOrEqual(256);
+		expect(monitor).not.toHaveProperty('seenTurns');
 	});
 
-	it('does not replay evicted rows when a long rollout is truncated', async () => {
+	it('does not replay old rows when a long rollout is truncated', async () => {
 		const rows = Array.from({ length: 400 }, (_, i) => line(1100 + i, String(i)));
 		appendFileSync(file, rows.join(''));
 		expect(await monitor.poll(file, 1600)).toHaveLength(400);

@@ -85,7 +85,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
 | `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths. ManagedHooks and SettingsMigration tests cover the default-on switch, disabled launches and existing files. |
-| `HookEventMonitor.ts`, `agents/ClaudeHooks.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing. AgentRules tests cover cursor replay after truncation |
+| `HookEventMonitor.ts`, `agents/ClaudeHooks.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing. AgentRules tests cover failed rotation, startup and cursor replay after truncation |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts`, `agents/CodexMessage.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `agents/CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
@@ -93,8 +93,8 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `agents/GrokAgent.ts` | `GrokAgent.test.ts` covers titles, UUID and workspace checks, managed hook isolation, relay routing, permission requests, silent cancellations and failures, 300-line and clipped answers. Grok uses `assign-id`, supports readiness, submission and Stop waits, and adds `grok-stop-hook` to `PublicReply.source`. |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 | `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
-| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, fallback and duplicate suppression |
-| `SessionManager.ts` | `SessionSignals.test.ts` covers input, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
+| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, fallback, repeated polls and rewinds |
+| `SessionManager.ts` | `SessionSignals.test.ts` covers picker navigation, answers before relay startup, consecutive approvals, digit declines, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
 
 Tests live in `src/__tests__/`. Use manual UAT for views, plugin lifecycle and real terminal sessions.
 
@@ -132,11 +132,14 @@ python3 scripts/agent-check.py --vault <test-vault> --profile <cliId> --root <te
 
 The real end is the last screen change through the input box, confirmed by
 three seconds of quiet with `line 300` visible. The check ignores up to two
-non-empty footer rows below the input box so usage and shortcut refreshes
-do not move the end. If no prompt matches below `line 300` near the bottom,
+non-empty footer rows below the input box and Claude’s right-aligned effort
+badge immediately above the composer. If no prompt matches below `line 300` near the bottom,
 it compares the entire screen. Visible cancel, interrupt, approval or trust prompts
 and running stop hooks prevent end confirmation. A later meaningful change restarts
 the quiet period. C3 still requires the first settled wait at or after the end.
+
+If the timed prompt send hangs, the check retries once in a fresh tab. A second
+timeout skips S1, S2 and C3 because observation started late.
 
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted
 test folder. Fresh-folder confirmations are left unanswered. Use `--only K1,C1`

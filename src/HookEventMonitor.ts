@@ -72,6 +72,7 @@ export class HookEventMonitor {
 		try {
 			const stats = fs.statSync(this.filePath);
 			this.readOffset = Math.max(0, stats.size);
+			if (this.readOffset) this.latestLoggedAt = Date.now();
 		} catch (error: unknown) {
 			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT' && this.debugLogging) {
 				console.debug('[TerminalAgentTabs] hook monitor init failed:', error);
@@ -170,6 +171,7 @@ export class HookEventMonitor {
 			if (this.debugLogging) {
 				console.debug('[TerminalAgentTabs] hook log rotation failed:', error);
 			}
+			return;
 		}
 		this.readOffset = 0;
 		this.partialLine = '';
@@ -196,8 +198,8 @@ export class HookEventMonitor {
 		}
 		// Only truncation can replay consumed lines. Ordinary appends can
 		// deliver distinct hooks out of order or in the same millisecond.
+		if (this.rewind && (event.loggedAtMs === undefined || event.loggedAtMs <= this.rewind.through)) return;
 		if (event.loggedAtMs !== undefined) {
-			if (this.rewind && event.loggedAtMs <= this.rewind.through) return;
 			this.latestLoggedAt = Math.max(this.latestLoggedAt, event.loggedAtMs);
 		}
 		this.callback(event);

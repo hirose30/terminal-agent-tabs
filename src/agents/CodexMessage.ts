@@ -18,7 +18,7 @@ export function parseCodexResult(line: string) {
 		const row = JSON.parse(line) as {
 			type?: unknown;
 			timestamp?: unknown;
-			payload?: { type?: unknown; last_agent_message?: unknown; completed_at?: unknown; turn_id?: unknown };
+			payload?: { type?: unknown; last_agent_message?: unknown; completed_at?: unknown };
 		};
 		const p = row?.payload;
 		if (row?.type !== 'event_msg' || (p?.type !== 'task_complete' && p?.type !== 'turn_aborted')) return;
@@ -31,7 +31,6 @@ export function parseCodexResult(line: string) {
 		const endedAt = new Date(useTimestamp ? timestamp : ms);
 		if (Number.isFinite(endedAt.getTime())) return {
 			endedAt: endedAt.getTime(),
-			turnId: typeof p.turn_id === 'string' ? p.turn_id : undefined,
 			aborted: p.type === 'turn_aborted',
 			text: p.type === 'task_complete' && typeof p.last_agent_message === 'string' ? p.last_agent_message : undefined
 		};

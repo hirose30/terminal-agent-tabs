@@ -93,7 +93,9 @@ export interface Session {
 	/** Latest evidence that can supersede a delayed hook, including continuous Claude spinners. */
 	observedAt?: number;
 	lastInputAt?: number;
+	lastSubmissionAt?: number;
 	blockedByHookAt?: number;
+	promptShownAt?: number;
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;

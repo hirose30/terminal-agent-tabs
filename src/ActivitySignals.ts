@@ -26,6 +26,7 @@ export function screenActivity(session: Session, event: OutputEvent, pollHooks?:
 		return state === 'working' ? 'screen-working' : 'screen-idle';
 	}
 	if (event.screen === 'interrupted') return 'hook-stop';
+	if (event.screen === 'idle' && agents[session.agentKind].idleComposer) return 'screen-idle';
 	if (event.screen === 'idle') pollHooks?.();
 	if (session.agentActivity === 'blocked') return 'hook-working';
 	if (event.screen === 'idle') return 'screen-ready';
@@ -41,7 +42,8 @@ export interface ActivityOptions {
 export function applyActivity(session: Session, event: AgentActivityEvent,
 	{ source, reply, loggedAtMs, hook }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
 	// The trailing composer sample may run after a new prompt has been sent.
-	const sampled = !hook && (event === 'screen-ready' || event === 'hook-stop');
+	const composer = event === 'screen-idle' && session.capabilities?.hooks;
+	const sampled = !hook && (composer || event === 'screen-ready' || event === 'hook-stop');
 	const at = loggedAtMs ?? (sampled ? session.settlement?.changedAt : undefined) ?? Date.now();
 	const observed = source !== 'default';
 	const titleIdle = event === 'osc-idle' || event === 'osc-clear-idle';
@@ -57,17 +59,35 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	}
 	if (session.startupScreen && event !== 'screen-blocked') return;
 	if (event === 'screen-ready' && session.agentActivity === 'working') return;
-	if (session.capabilities?.hooks && (event === 'screen-idle' || event === 'screen-working')) return;
+	if (session.capabilities?.hooks && event === 'screen-working') return;
+	if (composer && (session.blockedByHookAt === undefined || session.lastInputAt === undefined
+		|| session.lastInputAt <= session.blockedByHookAt || at < session.lastInputAt)) return;
 
 	// A poll can deliver older evidence. Keep the completion above, but
 	// never let it override newer work (including uninterrupted spinners).
 	const previous = session.observedAt ?? -Infinity;
-	// Only later input can answer a blocking hook. Buffered titles can arrive on either side of the poll.
+	// The prompt can be visible before the relay process starts. Consume
+	// that observation once, so an answer cannot mask the next prompt.
+	if ((event === 'osc-blocked' || event === 'screen-blocked') && !session.startupScreen
+		&& session.capabilities?.hooks && session.blockedByHookAt === undefined) {
+		session.promptShownAt ??= at;
+	}
 	if (event === 'hook-blocked') {
-		if ((session.lastInputAt ?? -Infinity) > at) return;
-	} else if (at < previous && (hook || event === 'hook-stop')) return;
+		if (at <= (session.lastTurnEndedAt?.getTime() ?? -Infinity)
+			|| at < Math.max(session.lastSubmissionAt ?? -Infinity, session.blockedByHookAt ?? -Infinity)) return;
+		const shown = Math.min(at, session.promptShownAt ?? at);
+		session.promptShownAt = undefined;
+		if ((session.lastInputAt ?? -Infinity) > shown) return;
+	} else if (hook || event === 'hook-stop') {
+		// An accepted picker can follow a buffered spinner. A Stop for
+		// that picker still applies while it owns the blocked state.
+		const since = event === 'hook-stop' ? session.blockedByHookAt ?? previous : previous;
+		if (at < since) return;
+		if (event === 'osc-working' || event === 'hook-working') session.lastSubmissionAt = at;
+		if (at >= (session.promptShownAt ?? Infinity)) session.promptShownAt = undefined;
+	}
 	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
-		&& (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt) return;
+		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;
 	session.blockedByHookAt = event === 'hook-blocked' ? at : undefined;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {
 		session.runtime?.title(session, event === 'osc-working');
@@ -78,7 +98,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		// are logged, their relay time orders hooks even if a spinner buffered.
 		const spinner = event === 'osc-working' && !agents[session.agentKind].hooks?.reportsSubmission;
 		if (hook || spinner || event === 'osc-clear-idle' || event === 'screen-working'
-			|| event.endsWith('-blocked') || event === 'hook-stop') session.observedAt = at;
+			|| event.endsWith('-blocked') || event === 'hook-stop') session.observedAt = Math.max(previous, at);
 	}
 	const next = nextAgentActivity(session.agentActivity, event);
 	if (session.agentActivity === next) return;

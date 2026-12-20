@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { HookEventMonitor, type HookEventCallback } from '../HookEventMonitor';
@@ -190,6 +190,54 @@ it('delivers appended Stops once and skips old rows on a hook log rewind', async
 		appendFileSync(file, row(250));
 		await monitor.poll();
 		expect(callback.mock.lastCall?.[0].loggedAtMs).toBe(250);
+	} finally {
+		monitor.stop();
+		vi.unstubAllGlobals();
+		rmSync(dir, { recursive: true });
+	}
+});
+
+it('keeps the log cursor across failed rotation and reads the next append once', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'tat-rotation-'));
+	const file = join(dir, 'events.jsonl');
+	vi.stubGlobal('window', { setInterval, clearInterval });
+	const callback = vi.fn<HookEventCallback>();
+	const monitor = new HookEventMonitor({ pollIntervalMs: 60000, debugLogging: false, callback, maxSizeBytes: 1 });
+	try {
+		mkdirSync(file + '.2'); // Rotation cannot unlink a directory.
+		monitor.start(file);
+		writeFileSync(file, '{"hook":"Stop"}\n{"hook":"Notification"}\n');
+		await monitor.poll();
+		await monitor.poll();
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledTimes(2);
+		appendFileSync(file, '{"hook":"Stop"}\n');
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledTimes(3);
+	} finally {
+		monitor.stop();
+		vi.unstubAllGlobals();
+		rmSync(dir, { recursive: true });
+	}
+});
+
+it('skips pre-launch and unstamped rows on the first rewind only', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'tat-start-rewind-'));
+	const file = join(dir, 'events.jsonl');
+	vi.stubGlobal('window', { setInterval, clearInterval });
+	const callback = vi.fn<HookEventCallback>();
+	const monitor = new HookEventMonitor({ pollIntervalMs: 60000, debugLogging: false, callback });
+	try {
+		const old = '{"hook":"Stop","tat_logged_at":1000}\n{"hook":"Notification"}\n';
+		writeFileSync(file, old.repeat(5));
+		monitor.start(file);
+		writeFileSync(file, old + JSON.stringify({ hook: 'Stop', tat_logged_at: Date.now() + 100 }) + '\n');
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledOnce();
+		expect(callback.mock.lastCall?.[0].loggedAtMs).toBeGreaterThan(1000);
+		appendFileSync(file, '{"hook":"Notification"}\n');
+		await monitor.poll();
+		expect(callback).toHaveBeenCalledTimes(2);
 	} finally {
 		monitor.stop();
 		vi.unstubAllGlobals();

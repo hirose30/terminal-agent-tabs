@@ -1,10 +1,13 @@
 """Replay agent-check's screen measurements without invoking Obsidian."""
 
 import runpy
+import subprocess
+from tempfile import TemporaryDirectory
+from contextlib import contextmanager
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 Check = runpy.run_path(str(Path(__file__).with_name("agent-check.py")))["Check"]
 
@@ -44,6 +47,20 @@ class EndMeasurement(unittest.TestCase):
                 frame = "line 300\nWorked for 7s · done\n" + layout
                 self.assertEqual(self.replay(frame, frame.replace("10%", "11%")), (1, "PASS"))
 
+    def test_passive_status_is_not_an_activity_control(self):
+        for status in ["trusted workspace", "permissions: default"]:
+            frame = "line 300\n────\n❯\n────\n" + status
+            with self.subTest(status=status):
+                self.assertEqual(self.replay(frame, frame), (1, "PASS"))
+
+    def test_claude_effort_badge(self):
+        composer = "────\n❯\n────\n10%"
+        badge = "                     ◉ xhigh · /effort\n"
+        frame = "line 300\nWorked for 7s\n"
+        self.assertEqual(self.replay(frame + badge + composer, frame + composer, 5), (1, "PASS"))
+        self.assertEqual(self.replay(frame + composer, frame + badge + composer), (1, "PASS"))
+        self.assertEqual(self.replay(frame + badge + composer, frame + "new output\n" + composer), (2, "FAIL"))
+
     def test_activity_footer_delays_end(self):
         frame = "line 300\n────\n>\n────\n"
         for control in ["esc to cancel", "Esc to interrupt", "Ctrl+c:cancel", "Running 5 stop hooks…", "Approve?"]:
@@ -76,6 +93,48 @@ class EndMeasurement(unittest.TestCase):
         for suffix in ["", "\n────\n❯\n────\n  ◆ccpr|10%\n  ⏵⏵ auto mode on"]:
             self.assertEqual(self.replay("line 300" + suffix, "line 300\nWorked for 7s · done" + suffix),
                              (2, "FAIL"))
+
+
+class SendTimeout(unittest.TestCase):
+    def exercise(self, twice, output):
+        with TemporaryDirectory() as root:
+            check = Check(SimpleNamespace(only="S1,S2,C3,C2", slow=False, cwd=Path(root), vault="tat-uat"))
+            lifecycle = []
+
+            @contextmanager
+            def tab(folder):
+                check.sid = str(len(lifecycle))
+                lifecycle.append("open " + check.sid)
+                try:
+                    yield {}
+                finally:
+                    lifecycle.append("close " + check.sid)
+
+            check.tab = tab
+            check.startup = Mock(return_value=(True, "", "❯"))
+            check.sessions = lambda: {check.sid: {"agentKind": "grok", "title": "", "agentActivity": "idle"}}
+            check.turn = Mock(return_value=5)
+            sent = b'{"ok":true,"submitted":true,"sentAt":"on-time"}'
+            timeout = subprocess.TimeoutExpired("send", 10, output=output)
+            with patch.object(subprocess, "run", side_effect=[timeout, timeout if twice else SimpleNamespace(stdout=sent)]), \
+                    patch.dict(Check.call.__globals__, log=lambda *args: None):
+                check.regular()
+            self.assertEqual(lifecycle, ["open 0", "close 0", "open 2", "close 2"])
+            self.assertEqual(check.startup.call_count, 2)
+            if twice:
+                check.turn.assert_not_called()
+                for key in ["S1", "S2", "C3"]:
+                    self.assertEqual(check.rows[key]["result"], "SKIP")
+                    self.assertIn("timed out", check.rows[key]["evidence"])
+            else:
+                check.turn.assert_called_once_with("on-time")
+                self.assertEqual(check.rows["C2"]["result"], "PASS")
+
+    def test_fresh_retry_and_skip_after_second_hang(self):
+        for twice in [False, True]:
+            for output in [b'{"ok":true,"submitted":true,"sentAt":"late"}', b""]:
+                with self.subTest(twice=twice, output=output):
+                    self.exercise(twice, output)
 
 
 if __name__ == "__main__":

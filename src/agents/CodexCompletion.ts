@@ -1,5 +1,4 @@
 import { promises as fs } from 'fs';
-import { remember } from './RecentCompletions';
 import { parseCodexResult } from './CodexMessage';
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -14,7 +13,6 @@ export class CodexCompletion {
 	private working = false;
 	private startedAt = -Infinity;
 	private idleAt?: number;
-	private readonly seenTurns = new Set<string | number>();
 
 	constructor(private replayThrough: number) {}
 
@@ -42,10 +40,10 @@ export class CodexCompletion {
 		for (const row of rows) {
 			const result = parseCodexResult(row);
 			if (!result) continue;
-			const { endedAt: ended, turnId, aborted, text } = result;
-			const key = turnId || ended;
-			if (ended <= this.replayThrough || this.seenTurns.has(key)) continue;
-			remember(this.seenTurns, key);
+			// Codex writes one task_complete or turn_aborted per turn ID.
+			// The byte cursor handles appends and the cutoff handles rewinds.
+			const { endedAt: ended, aborted, text } = result;
+			if (ended <= this.replayThrough) continue;
 			this.latestEnd = Math.max(this.latestEnd, ended);
 			if (ended >= this.startedAt) {
 				this.idleAt = undefined;
@@ -60,7 +58,6 @@ export class CodexCompletion {
 	private async appended(file: string): Promise<string[]> {
 		const { size } = await fs.stat(file);
 		if (file !== this.file || size < this.offset) {
-			// A rewind can replay more than the bounded identity cache holds.
 			// Ordinary appends still accept out-of-order completions.
 			this.replayThrough = Math.max(this.replayThrough, this.latestEnd);
 			this.offset = 0;

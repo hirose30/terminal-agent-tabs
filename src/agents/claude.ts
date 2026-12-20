@@ -6,6 +6,8 @@ import { actions } from './none';
 import { readiness, type Definition } from './definition';
 
 export const claude: Definition = {
+	visiblePrompt: /^\s*❯\s*\d+\.\s+\S[\s\S]*\besc to cancel\b/im,
+	idleComposer: /(?:^|\n)─{3,}\n❯\n─{3,}(?:\n[^\n]*){0,2}$/,
 	settle: {
 		settleMs: 250, maxSettleMs: 1500,
 		// Ignore the status rows only below a complete, empty Claude composer.

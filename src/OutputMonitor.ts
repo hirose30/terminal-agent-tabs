@@ -143,6 +143,15 @@ export class OutputMonitor {
 		return this.sessionBuffers.get(sessionId)?.lastLine || '';
 	}
 
+	/** A second approval can replace the first between two samples. */
+	answerPrompt(sessionId: string): void {
+		const buf = this.sessionBuffers.get(sessionId);
+		if (!buf || (!buf.blocked && !buf.sampledPrompt)) return;
+		buf.blocked = false;
+		buf.sampledPrompt = false;
+		buf.lastNotifiedPattern = '';
+	}
+
 	/** Clean up when a session is destroyed. */
 	removeSession(sessionId: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
@@ -168,6 +177,9 @@ export class OutputMonitor {
 		if (rendered !== undefined && !(outcome?.type === 'screen' && outcome.state === 'working')) return;
 		const blocked = outcome?.type === 'screen' && outcome.state === 'blocked';
 		if (agent.screenDelayMs && !settled) {
+			if (buf.hooks && agent.idleComposer?.test(input.lines)) {
+				this.emit(sessionId, { kind: 'screen', screen: 'idle' });
+			}
 			// Prompt state can change during redraws. Preserve the original
 			// quiet threshold for the notification and sound.
 			if (!!buf.sampledPrompt !== blocked && buf.onPrompt?.(blocked) === false) return;
