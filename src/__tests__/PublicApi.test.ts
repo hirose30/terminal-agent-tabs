@@ -77,6 +77,12 @@ function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<Public
 }
 
 describe('toPublicSessionInfo', () => {
+	it('masks even a settled deadline behind a startup screen', () => {
+		const startupScreen = 'Announcement: Your 2026 Codex Recap';
+		const session = makeSession({ startupScreen, readiness: { deadline: 1, idleSince: 0 } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ startupScreen, agentReadyAt: null });
+	});
+
 	it('maps session fields to the public shape', () => {
 		expect(toPublicSessionInfo(makeSession())).toEqual({
 			sessionId: 'sess-1',
@@ -118,13 +124,13 @@ describe('toPublicSessionInfo', () => {
 		]);
 	});
 
-	it.each(['codex', 'agy'] as const)('exposes the first ready time for a custom %s profile', agentKind => {
+	it.each(['codex', 'grok', 'agy'] as const)('exposes the first ready time for a custom %s profile', agentKind => {
 		const deadline = Date.parse('2026-10-12T08:00:06.000Z');
 		const session = makeSession({ cliId: 'custom', agentKind, readiness: { deadline, idleSince: deadline } });
 		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: '2026-10-12T08:00:06.000Z' });
 	});
 
-	it.each(['grok'] as const)('reports %s without readiness', agentKind => {
+	it.each(['none'] as const)('reports %s without readiness', agentKind => {
 		const session = makeSession({ agentKind, readiness: { deadline: 1, idleSince: 0 } });
 		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: null });
 	});
@@ -457,6 +463,16 @@ describe('createPublicApi().sendMessage', () => {
 		return { api, events };
 	}
 
+	it('withholds the delayed Enter if a startup screen appears during paste', async () => {
+		const session = makeSession({ process: fakeProcess(true) });
+		const { api, events } = setup(session);
+		const pending = api.sendMessage('sess-1', 'task');
+		session.startupScreen = 'Confirmation: folder trust';
+		await expect(pending).resolves.toBe(false);
+		await expect(api.sendMessage('sess-1', 'task')).resolves.toBe(false);
+		expect(events).toEqual(['write:"task"', `delay:${SUBMIT_DELAY_MS}`]);
+	});
+
 	it('types the text, waits, then presses Enter as a separate write', async () => {
 		const { api, events } = setup(makeSession({ process: fakeProcess(true) }));
 		await expect(api.sendMessage('sess-1', 'line 1\nline 2')).resolves.toBe(true);
@@ -555,4 +571,16 @@ it('requires an exact conversation UUID for explicit agy resume', () => {
 	expect(resolveCreateSessionOptions({ ...opts, resumeId }, ctx).agyConversationId).toBe(resumeId);
 	expect(() => resolveCreateSessionOptions(opts, ctx)).toThrow(/resumeId/);
 	expect(() => resolveCreateSessionOptions({ ...opts, resumeId: '--continue' }, ctx)).toThrow(/resumeId/);
+});
+
+it('validates Grok resume against the selected workspace and forwards the assigned key', () => {
+	const resumeId = '11111111-2222-3333-4444-555555555555';
+	const ctx = makeContext({
+		profiles: [{ id: 'grok', name: 'Grok', agentKind: 'grok', resumeStrategy: 'assign-id', supportsResume: true }],
+		claudeTranscriptExists: (cwd, id, cliId) => cwd === '/work/repo' && id === resumeId && cliId === 'grok'
+	});
+	const opts = { cliId: 'grok', startMode: 'resume', cwd: '/work/repo' } as const;
+	expect(resolveCreateSessionOptions({ ...opts, resumeId }, ctx).resumeKey).toBe(resumeId);
+	expect(() => resolveCreateSessionOptions(opts, ctx)).toThrow(/resumeId/);
+	expect(() => resolveCreateSessionOptions({ ...opts, resumeId, cwd: '/vault' }, ctx)).toThrow(/no conversation/);
 });

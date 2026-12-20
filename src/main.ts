@@ -144,8 +144,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
+			const session = this.sessionManager.getSession(sessionId);
+			if (!session || session.startupScreen) return;
 			if (event.kind === 'agy_screen') {
-				const activity = this.sessionManager.getSession(sessionId)?.agentActivity;
+				const activity = session.agentActivity;
 				if (event.screen === 'interrupted') this.sessionManager.updateSessionActivity(sessionId, 'hook-stop');
 				else if (activity === 'blocked') this.sessionManager.updateSessionActivity(sessionId, 'hook-working');
 				else if (event.screen === 'ready') this.sessionManager.updateSessionActivity(sessionId, 'screen-ready');
@@ -433,7 +435,21 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	}
 
 	private handleHookEvent(event: import('./HookEventMonitor').HookEvent): void {
+		// A repeated relay record must not emit a second completion or sound.
+		if (event.notificationType === 'task_complete' && event.tatSessionId && event.loggedAtMs !== undefined) {
+			const endedAt = this.sessionManager.getSession(event.tatSessionId)?.lastTurnEndedAt;
+			if (endedAt && event.loggedAtMs <= endedAt.getTime()) return;
+		}
 		if (event.agy && !this.sessionManager.applyAgyHook(event.tatSessionId, event.agy, event.loggedAtMs)) return;
+		if (event.source === 'grok') {
+			const id = event.tatSessionId;
+			const session = id && this.sessionManager.getSession(id);
+			if (!session || session.agentKind !== 'grok') return;
+			if (event.silentActivity) {
+				this.sessionManager.updateSessionActivity(session.sessionId, event.silentActivity, { loggedAtMs: event.loggedAtMs });
+				return;
+			}
+		}
 		// AskUserQuestion shows its picker without firing any Notification
 		// hook, so its PreToolUse line is the only "waiting on the user"
 		// signal. Flip the activity dot only — like every agent_event it
@@ -491,6 +507,14 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				this.sessionManager.findSessionIdByAgentSessionId(agentSessionId),
 			fallback: () => this.sessionManager.resolveNotificationSessionId()
 		});
+	}
+
+	notifyTerminal(id: string, type: 'action_needed' | 'task_complete', message: string): void {
+		const complete = type === 'task_complete';
+		const title = complete ? 'Task complete' : 'Action needed';
+		this.notificationStore.addNotification(id, type, title, message, 'terminal');
+		if (this.settings.enableHookNotifications) new Notice('[' + title + '] ' + message, complete ? 5000 : 10000);
+		this.playHookNotificationSound(complete ? 'complete' : 'action');
 	}
 
 	private playHookNotificationSound(kind: 'action' | 'complete' | 'event'): void {

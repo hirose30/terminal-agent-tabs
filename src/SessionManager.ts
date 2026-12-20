@@ -1,9 +1,11 @@
 import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
-import { ensureAgyHooks, handleAgyHook, type AgyHook } from './AgyAgent';
+import { handleAgyHook, type AgyHook } from './AgyAgent';
+import { CodexCompletion } from './CodexCompletion';
+import { installManagedHooks, relayEnv } from './ManagedHooks';
 import { findRollout, readCodexReply } from './CodexReply';
-import { stopCompletion, type ReplyMode } from './LastReply';
+import { isStopMode, stopCompletion, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -12,7 +14,8 @@ import { FileSystemAdapter, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { nextReadyTime } from './AgentReadiness';
+import { startupScreen } from './StartupScreen';
+import { nextReadyTime, supportsReadiness } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import { CodexSessionCapture, type CodexLaunch } from './CodexSessionCapture';
 import { countBlockedSessions, isAgentSignal, nextAgentActivity } from './AgentActivity';
@@ -26,6 +29,7 @@ import type {
 } from './types';
 import { isSafeResumeKey } from './PersistedSessionState';
 import { buildHookSettingsPayload } from './HookLogMaintenance';
+import { grokHome, grokSessionExists } from './GrokAgent';
 import { sessionEnv } from './SpawnEnv';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
@@ -62,6 +66,7 @@ export class SessionManager {
 		onCaptured?: (id: string) => void;
 		pollUntil: number;
 	}>();
+	private codexCompletions = new WeakMap<Session, CodexCompletion>();
 	private codexSessionClaims: Map<string, string> = new Map();
 	private droppedSessionMetadata: Map<string, { codexSessionId: string; expiresAt: number }> = new Map();
 
@@ -207,7 +212,7 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(sessionId: string, profile: CliProfile): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string, profile: CliProfile, resumeKey?: string): NodeJS.ProcessEnv {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
@@ -236,13 +241,19 @@ export class SessionManager {
 			env.TAT_REAL_ZDOTDIR = process.env.ZDOTDIR || os.homedir();
 			env.ZDOTDIR = this.shellIntegrationDir();
 		}
-		if (resolveAgentKind(profile) === 'agy') {
+		const kind = resolveAgentKind(profile);
+		if (kind === 'agy' || kind === 'grok') {
 			try {
-				ensureAgyHooks(os.homedir());
-				env.TAT_AGY_RELAY = path.join(this.pluginDir, 'resources', 'hook-relay.py');
-				env.TAT_AGY_EVENTS = this.plugin.getEffectiveHookEventsFilePath();
-			} catch {
-				new Notice(`Could not install the hook for ${profile.displayName}. Check ${path.join(os.homedir(), '.gemini', 'config', 'hooks.json')}.`);
+				installManagedHooks(kind, os.homedir());
+				Object.assign(env, relayEnv(kind, path.join(this.pluginDir, 'resources', 'hook-relay.py'), this.plugin.getEffectiveHookEventsFilePath()));
+				if (kind === 'grok') {
+					if (resumeKey && resolveResumeStrategy(profile) === 'assign-id') env.TAT_GROK_ID = resumeKey;
+					env.TAT_GROK_STOP = this.plugin.settings.hookLogStopEnabled ? '1' : '0';
+					env.TAT_GROK_NOTIFY = this.plugin.settings.hookLogNotificationEnabled ? '1' : '0';
+				}
+			} catch (error) {
+				console.warn('[TerminalAgentTabs] Cannot install hooks for', kind, error);
+				new Notice(`Could not install hooks for ${profile.displayName}. Check the console for details.`);
 			}
 		}
 		return env;
@@ -337,10 +348,10 @@ export class SessionManager {
 	/** Select CLI-specific screen rules without exposing profile internals to the view. */
 	getOutputDetectionProfile(sessionId: string): OutputDetectionProfile {
 		const session = this.sessions.get(sessionId);
-		if (!session) return 'generic';
-		const profile = this.resolveCliProfile(session.cliId);
-		if (session.agentKind === 'agy') return 'agy';
-		return resolveAgentKind(profile) === 'codex' ? 'codex' : 'generic';
+		if (!session || session.agentKind === 'none') return 'generic';
+		// The injected hooks are fixed at launch, even if settings change later.
+		if (session.agentKind === 'claude' && session.replyMode === 'stop-disabled') return 'generic';
+		return session.agentKind;
 	}
 
 	private resolveCliProfile(cliId: string): CliProfile {
@@ -374,6 +385,9 @@ export class SessionManager {
 		try {
 			let real = cwd;
 			try { real = fs.realpathSync(cwd); } catch { /* fall back to the raw path */ }
+			if (resolveAgentKind(this.resolveCliProfile(cliId)) === 'grok') {
+				return grokSessionExists(grokHome(os.homedir()), real, sessionId);
+			}
 			const transcript = claudeTranscriptPath(this.resolveCliProfile(cliId), real, sessionId, os.homedir());
 			return fs.existsSync(transcript);
 		} catch {
@@ -433,6 +447,29 @@ export class SessionManager {
 		}
 	}
 
+	private async monitorCodex(session: Session): Promise<void> {
+		const monitor = new CodexCompletion(session.createdAt.getTime());
+		this.codexCompletions.set(session, monitor);
+		const running = () => this.sessions.get(session.sessionId) === session && session.status === 'running';
+		let retryLookup = 0;
+		while (running()) {
+			await new Promise(resolve => window.setTimeout(resolve, 750));
+			if (!running()) break;
+			// Restores already know the conversation ID. Fresh launches get
+			// their path directly from capture, including after late input.
+			const { codexSessionId: id, codexSessionsDir: root } = session;
+			if (!session.codexRolloutPath && id && root && Date.now() >= retryLookup) {
+				retryLookup = Date.now() + 15000;
+				const file = await findRollout(root, id);
+				if (file && session.codexSessionId === id) session.codexRolloutPath = file;
+			}
+			const path = session.codexRolloutPath;
+			const messages = await monitor.poll(path, Date.now());
+			if (!running() || path !== session.codexRolloutPath) continue;
+			for (const message of messages) this.plugin.notifyTerminal(session.sessionId, 'task_complete', message);
+		}
+	}
+
 	private getClaimedCodexSessionIds(currentSessionId: string): Set<string> {
 		this.pruneDroppedSessionMetadata();
 		const ids = new Set<string>();
@@ -469,10 +506,10 @@ export class SessionManager {
 		if (strategy === 'agy-conversation') {
 			coreArgs = startMode === 'continue' && agyConversationId ? [...base, '--conversation', agyConversationId] : base;
 		} else if (strategy === 'assign-id' && resumeKey) {
-			// Tier1 (Claude): deterministic per-tab id — assign on new, resume by id on restore.
+			const grok = resolveAgentKind(profile) === 'grok';
 			coreArgs = startMode === 'continue'
-				? [...base, '--resume', resumeKey]
-				: [...base, '--session-id', resumeKey];
+				? [...base, grok ? '-r' : '--resume', resumeKey]
+				: [...base, grok ? '-s' : '--session-id', resumeKey];
 		} else if (strategy === 'continue-latest' && startMode === 'continue') {
 			// Tier1 (Codex): resume this tab's exact prior session by id when we captured one,
 			// so two codex tabs in the same cwd don't both grab `--last` (which would collapse
@@ -631,7 +668,7 @@ export class SessionManager {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv(sessionId, profile)
+				env: this.getSpawnEnv(sessionId, profile, resumeKey)
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {
@@ -678,8 +715,8 @@ export class SessionManager {
 			createdAt: new Date(),
 			cliId: profile.id,
 			agy: kind === 'agy' ? agy : undefined,
-			replyMode: kind === 'agy' ? 'agy-transcript' : kind === 'codex' ? 'codex-transcript' : kind === 'claude'
-				? (this.plugin.settings.hookLogStopEnabled ? 'claude-stop-hook' : 'stop-disabled') : 'unsupported',
+			replyMode: kind === 'agy' ? 'agy-transcript' : kind === 'codex' ? 'codex-transcript' : kind === 'claude' || kind === 'grok'
+				? (this.plugin.settings.hookLogStopEnabled ? `${kind}-stop-hook` : 'stop-disabled') : 'unsupported',
 			codexSessionsDir: kind === 'codex' ? codexSessionsDir : undefined,
 			supportsResume: launchCommand.supportsResume,
 			launchCwd,
@@ -703,6 +740,8 @@ export class SessionManager {
 			});
 			void this.captureCodexSessionId(session);
 		}
+
+		if (kind === 'codex') void this.monitorCodex(session);
 
 		if (childProcess.stdout) {
 			childProcess.stdout.on('data', (data: Buffer) => {
@@ -929,6 +968,7 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
+				if (!session.startupScreen) this.codexCompletions.get(session)?.input(data);
 				const pending = this.pendingCaptures.get(session);
 				if (pending && data.includes('\r')) pending.launch.enterMs ??= Date.now();
 			} catch {
@@ -955,9 +995,9 @@ export class SessionManager {
 	}
 
 	getReplyMode(sessionId: string): ReplyMode {
-		const mode = this.sessions.get(sessionId)?.replyMode;
-		if (mode === 'claude-stop-hook' && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
-		return mode ?? 'unsupported';
+		const mode = this.sessions.get(sessionId)?.replyMode ?? 'unsupported';
+		if (isStopMode(mode) && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
+		return mode;
 	}
 
 	async getLastReply(sessionId: string): Promise<PublicReply | null> {
@@ -965,7 +1005,7 @@ export class SessionManager {
 		if (!session) return null;
 		const mode = this.getReplyMode(sessionId);
 		if (mode === 'agy-transcript') return session.agy?.reply ?? null;
-		if (mode === 'claude-stop-hook') return session.lastReply ?? null;
+		if (isStopMode(mode)) return session.lastReply ?? null;
 		if (mode === 'codex-transcript' && !session.codexSessionId) this.tryCaptureCodexSessionId(session);
 		const { codexSessionId: id, codexSessionsDir: root } = session;
 		if (mode !== 'codex-transcript' || !id || !root) return null;
@@ -974,6 +1014,24 @@ export class SessionManager {
 		session.codexRolloutPath = file;
 		const reply = await readCodexReply(file);
 		return this.sessions.get(sessionId) === session && session.codexSessionId === id ? reply : null;
+	}
+
+	/** Run after xterm parses output, before the slower settled-output rules. */
+	checkStartupScreen(id: string, text: string): void {
+		const session = this.sessions.get(id);
+		if (!session || session.status !== 'running') return;
+		const screen = startupScreen(text);
+		if (screen === session.startupScreen) return;
+		session.startupScreen = screen;
+		session.readiness = undefined;
+		if (screen) {
+			this.updateSessionActivity(id, 'screen-blocked');
+			this.plugin.notifyTerminal(id, 'action_needed', screen);
+		} else {
+			this.updateSessionActivity(id, 'screen-unblocked');
+			// Some TUIs leave the idle title unchanged across dismissal.
+			if (supportsReadiness(session.agentKind)) this.updateSessionActivity(id, 'osc-idle');
+		}
 	}
 
 	/**
@@ -989,18 +1047,27 @@ export class SessionManager {
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
+		// Only the rendered screen can release a startup block, even after Esc.
+		if (session.startupScreen && event !== 'screen-blocked') return;
+		if (source !== 'default' && (event === 'osc-working' || event === 'osc-codex-idle')) {
+			this.codexCompletions.get(session)?.title(event === 'osc-working', Date.now());
+		}
 		// A turn that ends while already idle (a quick reply whose spinner was never seen)
 		// changes no state, so record the turn end itself for API callers waiting on a reply.
 		if (event === 'hook-stop') {
 			const stop = stopCompletion(reply, loggedAtMs, Date.now());
 			if (session.lastTurnEndedAt && stop.endedAt < session.lastTurnEndedAt) return;
 			session.lastTurnEndedAt = stop.endedAt;
-			if (stop.reply && this.getReplyMode(sessionId) === 'claude-stop-hook') session.lastReply = stop.reply;
+			const mode = this.getReplyMode(sessionId);
+			if (stop.reply && isStopMode(mode)) session.lastReply = { ...stop.reply, source: mode };
 			// A delayed Stop must not clear a newer spinner or permission prompt.
 			if (session.agentActivityChangedAt && stop.endedAt < session.agentActivityChangedAt) return;
 		}
+		// A polled Grok submission can arrive after the live approval or idle title.
+		if (session.agentKind === 'grok' && loggedAtMs && session.agentActivityChangedAt
+			&& loggedAtMs < session.agentActivityChangedAt.getTime()) return;
 		// A generated Codex tab label also parses as idle, even before the first PTY byte.
-		if (source !== 'default' && session.status === 'running') {
+		if (!session.startupScreen && source !== 'default' && session.status === 'running') {
 			session.readiness = nextReadyTime(session.agentKind, session.readiness, event, Date.now());
 		}
 		const next = nextAgentActivity(session.agentActivity, event);

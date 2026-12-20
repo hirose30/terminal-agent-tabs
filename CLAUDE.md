@@ -79,13 +79,17 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `AgentReadiness.ts` | First idle title, output quiet period, redraw cap, startup spinners, blocked and Stop signals and unsupported kinds |
 | `CliCommands.ts` | Startup waits, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
-| `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers) |
+| `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
+| `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths |
 | `HookEventMonitor.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
-| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `grok` and `none`, input footer for `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `none` and during startup screens, input footer for `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `GrokAgent.ts` | `GrokAgent.test.ts` covers titles, UUID and workspace checks, managed hook isolation, relay routing, permission requests, silent cancellations and failures, 300-line and clipped answers. Grok uses `assign-id`, supports readiness, submission and Stop waits, and adds `grok-stop-hook` to `PublicReply.source`. |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
+| `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
+| `CodexCompletion.ts` | Appended replies, resume history, split writes, Esc, fallback and duplicate suppression |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
 

@@ -1,6 +1,6 @@
 # Terminal Agent Tabs for Obsidian
 
-An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within Obsidian. CLIs include Claude Code, Codex, Gemini CLI, Grok (detection only) and agy.
+An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within Obsidian. CLIs include Claude Code, Codex, Gemini CLI, Grok and agy.
 
 > **Platform support**: only macOS is actively tested and supported. The plugin relies on a POSIX PTY (`os.openpty` / `fcntl`) provided by the bundled `pty-helper.py`, so **Windows is not supported** and will not work. **Linux** may work in principle since the PTY APIs exist, but it has not been verified — use at your own risk and please report results.
 
@@ -11,15 +11,17 @@ An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within 
 - **Session Sidebar**: Overview of all sessions with status, notifications, and quick navigation
 - **Per-Tab Font Size**: Adjust font size independently for each tab (Ctrl/Cmd +/-)
 - **Send Selection**: Send selected text from your notes to the active session
-- **Agent activity**: Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications.
+- **Agent activity**: agy tabs use hooks and the rendered screen. Grok tabs use terminal titles and hooks for working, idle and blocked states. Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications.
 - **Dynamic Titles**: Tab titles auto-update based on terminal output (OSC sequences)
 - **Session Resume**: Resume previous sessions from termination screen or tab menu
 - **Split Views**: Split session tabs horizontally or vertically
 - **Hook Notifications**: Watch a JSONL event file and show notices for hook events (permissions, errors, task completion)
 - **Notification Sound**: Optional audible alerts for hook events
-- **Dock Badge**: macOS dock badge shows notification count
+- **Dock Badge**: macOS dock badge counts tabs blocked on input
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
+
+Codex tabs show a task completion notification for each new final reply in the conversation file. If the file is unavailable, TAT uses a working-to-idle title change. Interrupting a turn with Esc suppresses its notification.
 
 ### Keyboard
 
@@ -79,7 +81,7 @@ The Python helper scripts that drive the PTY are bundled inside `main.js` and ex
 ### CLI Profiles
 Configure one or more CLI profiles with custom executable paths, default arguments, and resume support.
 
-- **Agent kind**: Auto detect (the default) shows the detected kind next to the dropdown. It recognizes executable names and profile IDs `claude`, `codex`, `grok` and `agy`, plus wrappers starting with those names followed by a hyphen, such as `claude-sg` and `codex-priv`. Choose the agent kind for other wrappers, or None for an unrelated command such as `claude-squad`. Grok reports its kind and otherwise behaves like None. The kind controls conversation resume, hooks, title activity and screen detection. An explicit `resumeStrategy` in saved settings still takes precedence for resume. Without one, profiles that resolve to None or Grok with Supports resume enabled show a reminder that resume args alone cannot target a specific conversation. If Auto detect finds None but the executable name contains `claude` or `codex`, TAT also shows a notice at launch once per profile per plugin load.
+- **Agent kind**: Auto detect (the default) shows the detected kind next to the dropdown. It recognizes executable names and profile IDs `claude`, `codex`, `grok` and `agy`, plus wrappers starting with those names followed by a hyphen, such as `claude-sg` and `codex-priv`. Choose the agent kind for other wrappers, or None for an unrelated command such as `claude-squad`. The kind controls conversation resume, hook integration, title activity and screen detection. An explicit `resumeStrategy` in saved settings still takes precedence for resume. Without one, profiles that resolve to None with Supports resume enabled show a reminder that resume args alone cannot target a specific conversation. If Auto detect finds None but the executable name contains `claude` or `codex`, TAT also shows a notice at launch once per profile per plugin load.
 - **Configuration directory**: Shown for Claude and Codex. Leave blank for `~/.claude` or `~/.codex`, or enter the same configuration directory your wrapper uses (for example, `~/.claude-sg` or `~/.codex-private`). TAT cannot see directories set inside a wrapper. The field shows where TAT searches for conversations after expanding `~/` to your home directory, including `projects` for Claude or `sessions` for Codex. An absolute, non-default directory after expansion also sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at launch, so a plain `claude` or `codex` uses that directory. Empty fields, default paths (including a trailing slash), and relative paths do not override the inherited environment.
 
 Relative executable names (e.g. `claude`) are resolved through your login shell (`$SHELL -l -i`), so binaries installed via Homebrew, nvm, asdf, mise, npm-global, etc. are reachable even when Obsidian is launched from the macOS dock. If you prefer to skip shell resolution, enter an absolute path instead.
@@ -109,6 +111,14 @@ Monitor a JSONL file for agent hook events and display notifications.
 ```json
 {"event":"stop","source":"claude","message":"Task finished"}
 ```
+
+### Grok tabs
+
+TAT starts Grok with `-s <uuid>` and restores the same conversation with `-r <uuid>`. Leave those arguments out of the profile. TAT looks in `~/.grok` or the absolute `GROK_HOME` inherited by Obsidian. It cannot see a different home set inside a wrapper.
+
+Opening a Grok tab creates or updates one managed file, `~/.grok/hooks/terminal-agent-tabs.json` (under `GROK_HOME` when set). TAT leaves unrelated files alone. The hook runs the plugin's Python relay only when the tab supplies `TAT_SESSION_ID` and the Grok relay and log paths. The file stays after uninstall. You can delete it after closing Grok tabs. Launching another Grok profile recreates it.
+
+Grok runs these hooks in trusted folders. They record startup, submission, permission requests and turn endings in the hook events file. Successful turns include the final reply, which may contain sensitive text. The notification and turn-complete recording switches apply at launch. Without hooks, titles can still show activity, but replies and completion alerts need the Stop event. In Grok Build 2.0.25, Esc can leave an approval pending. Use `send key=ctrl-c` to cancel the turn.
 
 ### Send Selection Options
 - Wrap selection in code block
@@ -198,15 +208,16 @@ Example output (formatted):
 | `cliId` | `string` | CLI profile id (e.g. `claude`), or `__default_shell__` for a plain shell tab. |
 | `status` | `"running" \| "exited" \| "error"` | Process liveness. `error` = the CLI failed to start. A session is removed from the list once its process exits, while its tab stays open until restarted or closed. So `exited` is normally not observed. |
 | `agentKind` | `"claude" \| "codex" \| "none" \| "grok" \| "agy"` | Agent kind resolved from the profile at launch. Custom profile IDs can also report a detected kind. |
-| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for `none` and `grok`. An idle title or the agy input footer followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. A blocked prompt or a Stop hook qualifies immediately. |
+| `agentReadyAt` | `string \| null` | ISO 8601 time the UI first appeared ready in this launch. Stays `null` during startup and for `none`. An idle title or the agy input footer followed by one second of quiet qualifies, with a five-second cap if the UI keeps redrawing while idle. A working spinner interrupts that interval. An in-turn blocked prompt or a Stop hook qualifies immediately. A recognized startup screen keeps this field null for every kind. |
 | `agentActivity` | `"working" \| "blocked" \| "idle" \| "unknown"` | What the agent is doing. `blocked` = waiting for the user (e.g. a permission prompt). `unknown` = no signal available (e.g. plain shells). |
 | `agentActivityChangedAt` | `string \| null` | ISO 8601 time of the last `agentActivity` change, or `null` if it has not changed since launch. |
-| `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code or agy Stop, or an agy interruption), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
+| `lastTurnEndedAt` | `string \| null` | ISO 8601 time the agent last reported finishing a turn (Claude Code or agy Stop, agy interruption, or Grok Stop, StopCancelled or StopFailure), or `null`. It is set even when `agentActivity` did not change, for example after a reply so quick that `working` was never observed. |
 | `cwd` | `string` | Directory the session was launched in. This is not updated when a shell `cd`s elsewhere. |
 | `title` | `string` | Tab title, without the activity marker. |
 | `createdAt` | `string` | ISO 8601 time the session was spawned. |
 | `exitCode` | `number \| null` | Exit code once the process has exited, otherwise `null`. Because exited sessions leave the list, this is normally `null`. |
 | `openedBy` | `string \| null` | The `openedBy` name given to `createSession()` (the CLI commands pass `caller`). `null` for tabs the user opened and for API tabs opened without a name. Not kept across Obsidian restarts. |
+| `startupScreen` | optional `string` | Present while a recognized startup screen blocks input. Begins with `Announcement:` or `Confirmation:` and names the screen. |
 
 ### Opening a session
 
@@ -222,11 +233,11 @@ obsidian-cli eval code='app.plugins.plugins["terminal-agent-tabs"].api.createSes
 | `cwd` | `string` | Vault root | Absolute path of an existing directory. |
 | `additionalArgs` | `string[]` | `[]` | Extra arguments appended to the CLI command line. |
 | `startMode` | `"new" \| "resume"` | `"new"` | `"new"` always starts a fresh conversation. Codex too: it does not resume just because a `cwd` is given. `"resume"` continues an earlier conversation. |
-| `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. For agy, supply the conversation UUID from `agy conversations list`. |
+| `resumeId` | `string` | — | Conversation to resume (`startMode: "resume"` only). Claude and Grok: required, the conversation's session id. Codex: optional, a Codex session id; omit it to resume the latest Codex session in `cwd`. For agy, supply the conversation UUID from `agy conversations list`. |
 | `background` | `boolean` | `false` | Open the tab behind the active one, so the user's view and keyboard focus stay where they are. |
 | `openedBy` | `string` | — | Name of who is opening the tab, at most 128 characters. It is reported back as `openedBy` in `PublicSessionInfo`. |
 
-A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. For terminals with scrollback, read long output with `readScreen(id, { lines })`. For Claude Code, Codex and agy replies, use `await api.getLastReply(id)` or the `reply` command.
+A tab opened in the background keeps its initial size of 80 columns by 24 rows until it is shown. For terminals with scrollback, read long output with `readScreen(id, { lines })`. For Claude Code, Codex, Grok and agy replies, use `await api.getLastReply(id)` or the `reply` command.
 
 The promise rejects without opening a tab when an option is invalid. Examples: an unknown `cliId`, a relative or missing `cwd`, resuming a Claude conversation without `resumeId` or with an id that has no conversation in `cwd`, and `resumeId` with `startMode: "new"`. It also rejects if the session does not start within 10 seconds.
 
@@ -240,7 +251,7 @@ A CLI that can't be run, for example because its executable doesn't exist, does 
 obsidian-cli eval code='app.plugins.plugins["terminal-agent-tabs"].api.sendInput("<sessionId>", "npm test\r")'
 ```
 
-It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, sending Enter or a lone Esc clears a `blocked` state.
+It returns `false` and writes nothing if the session doesn't exist or is no longer running. As with typing in the tab, Enter or a lone Esc clears an ordinary `blocked` state. Startup screens stay blocked until they disappear. Raw `sendInput` can answer them.
 
 To submit a prompt to a full-screen agent UI such as Claude Code, send the text and the `\r` in two separate calls. These UIs may treat a multi-character write as a paste. A `\r` inside a paste is not taken as Enter, so the text stays in the input box unsent. In testing with Claude Code, a short prompt with a trailing `\r` was submitted, but a longer one was not:
 
@@ -249,9 +260,9 @@ api.sendInput(id, "Summarize the open TODOs");
 api.sendInput(id, "\r");
 ```
 
-`sendMessage(sessionId, text)` does this for you. It types `text`, waits 300 ms, presses Enter, and resolves `true`. It resolves `false` and writes nothing if the session doesn't exist or is no longer running. An empty `text` throws.
+`sendMessage(sessionId, text)` does this for you. It types `text`, waits 300 ms, presses Enter, and resolves `true`. It resolves `false` and writes nothing if the session doesn't exist or is no longer running. An empty `text` throws. A recognized startup screen makes `sendMessage` return false. If it appears during the delay, TAT withholds Enter after typing the text.
 
-For Claude Code, Codex and agy, poll `listSessions()` until `agentReadyAt` is set and `agentActivity` is no longer `working` before the first prompt. The direct API reports whether it wrote the input. The [CLI commands](#cli-commands) add startup waiting (`new ready` or `wait until=ready`), a `not_ready` guard and submission checks (`submitted` or `not_submitted`).
+For Claude Code, Codex, Grok and agy, poll `listSessions()` until `agentReadyAt` is set and `agentActivity` is no longer `working` before the first prompt. The direct API reports whether it wrote the input. The [CLI commands](#cli-commands) add startup waiting (`new ready` or `wait until=ready`), a `not_ready` guard and submission checks (`submitted` or `not_submitted`).
 
 Before sending to other sessions, check `$TAT_SESSION_ID` (below) so an agent doesn't type into its own tab.
 
@@ -269,12 +280,12 @@ Claude Code in full-screen mode and Codex keep no scrollback. Even `lines: 5000`
 interface PublicReply {
   text: string
   endedAt: string // ISO 8601
-  source: 'claude-stop-hook' | 'codex-transcript' | 'agy-transcript'
+  source: 'claude-stop-hook' | 'codex-transcript' | 'grok-stop-hook' | 'agy-transcript'
   truncated?: true
 }
 ```
 
-TAT keeps Claude Code's last Stop message in memory for the life of the tab. Its completion time is when the relay received the hook. For older records TAT uses the time it read the hook. For Codex, TAT reads the latest recorded completion from the last 8 MiB of the conversation transcript on demand, including for resumed conversations. If the first prompt comes late, TAT checks again for the transcript when Codex starts working and when you request a reply. TAT checks process start and first-write times and leaves ambiguous matches unclaimed. For agy, TAT reads the final model response from the last 8 MiB of the local transcript under `~/.gemini/antigravity-cli/brain/<id>/` after a normal Stop. The timestamp is when the relay received Stop. A resumed tab needs a new completion before it has a reply. All sources return up to 1 MiB of UTF-8 text and include `truncated: true` only when the message exceeds that limit.
+TAT keeps the last successful Claude Code or Grok Stop message in memory for the life of the tab. For missing or clipped Grok text, the relay checks the last assistant row in the unified transcript supplied by the hook. If recovery fails, the hook text may still contain Grok’s clipping marker. Its completion time is when the relay received the hook. For older records TAT uses the time it read the hook. For Codex, TAT reads the latest recorded completion from the last 8 MiB of the conversation transcript on demand, including for resumed conversations. If the first prompt comes late, TAT checks again for the transcript when Codex starts working and when you request a reply. TAT checks process start and first-write times and leaves ambiguous matches unclaimed. For agy, TAT reads the final model response from the last 8 MiB of the local transcript under `~/.gemini/antigravity-cli/brain/<id>/` after a normal Stop. The timestamp is when the relay received Stop. A resumed tab needs a new completion before it has a reply. All sources return up to 1 MiB of UTF-8 text and include `truncated: true` only when the message exceeds that limit.
 
 ### Closing a session
 
@@ -326,13 +337,15 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:send caller="$TAT_SESSION_ID
 
 `caller` names who is calling. Inside a TAT tab, pass `$TAT_SESSION_ID`. Elsewhere, pick a stable name such as `planner`. `send` and `close` only act on tabs opened with the same `caller`. Pass `force` to act on another tab anyway, for example one the user opened. A tab can never send to or close itself, even with `force`. `send` also refuses a tab whose agent is `working`, unless `force` is given. The name is not verified: it prevents mistakes between cooperating agents, not impersonation. `read` and `reply` can read any tab without `caller`.
 
-Use `new ... ready` before the first send. It returns a refreshed session and `ready: true` once `agentReadyAt` is set and the agent is no longer `working`. It returns `ready: false` on timeout (default 30000 ms, maximum 85000) or immediately for unsupported kinds. To keep waiting or check an existing tab, use `wait id=<id> until=ready`. Check `settled` for the result. This mode accepts `unknown` during startup, ignores the `since` threshold and reports `ready_unknown` for unsupported kinds. The first ready timestamp persists through later turns, but both readiness waits hold while the agent is working. A startup notice can still cover the prompt.
+Use `new ... ready` before the first send. It returns a refreshed session and `ready: true` once `agentReadyAt` is set and the agent is no longer `working`. It returns `ready: false` on timeout (default 30000 ms, maximum 85000) or immediately for unsupported kinds. To keep waiting or check an existing tab, use `wait id=<id> until=ready`. Check `settled` for the result. This mode accepts `unknown` during startup, ignores the `since` threshold and reports `ready_unknown` for unsupported kinds. The first ready timestamp persists through later turns, but both readiness waits hold while the agent is working. While a recognized startup screen is visible, the tab stays `blocked` and both waits keep waiting. On timeout, `new ready` returns `ready: false` and `wait until=ready` returns `settled: false`, each with a `reason` matching `session.startupScreen`.
 
-For Claude Code, Codex and agy, `send` returns `not_ready` during startup unless you pass `force`. When TAT presses Enter after `text=`, it waits up to five seconds for an activity change or a turn end later than `sentAt`. A confirmed send returns `submitted: true`. For all key sends (including `key=enter`), `noenter` or other agent kinds, it skips confirmation and returns `submitted: null`. If you get `not_submitted`, use `read` to check the screen. If the text is still in the input box, press Enter with `send key=enter`. Resending the text could duplicate the prompt.
+On every profile, `send text=` returns `confirmation_pending` while a recognized startup screen is visible, even with `force` or `noenter`. The error message names the screen. Check with `read`. For an announcement such as Codex Recap, dismiss with `send key=esc`, then `wait until=ready`. Never answer confirmations (trust, consent or sign-in). Tell the person. Key input remains available.
 
-`wait` (default `until=settled`) returns as soon as the tab's agent is not `working`. With `since`, Claude Code tabs with Stop logging enabled wait for a Stop hook or a new `blocked` prompt after that time. If the agent goes idle after `since` and no Stop arrives within five seconds, the wait also settles and `reply since=` can return `no_new_reply`. Other tabs require an agent-driven state change or a finished turn after that time. Enter or Esc can clear a blocked prompt locally and update `agentActivityChangedAt` without satisfying the wait. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
+For Claude Code, Codex, Grok and agy, `send` returns `not_ready` during startup unless you pass `force`. When TAT presses Enter after `text=`, it waits up to five seconds for an activity change or a turn end later than `sentAt`. A confirmed send returns `submitted: true`. For all key sends (including `key=enter`), `noenter` or other agent kinds, it skips confirmation and returns `submitted: null`. If you get `not_submitted`, use `read` to check the screen. If the text is still in the input box, press Enter with `send key=enter`. Resending the text could duplicate the prompt.
 
-If `wait` reports `blocked`, inspect the prompt with `read` and answer it before continuing. Once idle, call `reply` with the same `since`. Only replies that ended strictly after that time qualify. An older or equal reply gives `no_new_reply`. An idle title can arrive before the Claude Code Stop hook or Codex transcript update. With `since`, TAT retries an idle Claude Code, Codex or agy tab for up to two seconds and returns `no_new_reply` if still waiting, even on the first turn. Retry briefly if that happens. Otherwise, `no_reply` means no finished reply is known yet. For `reply_unavailable` (unsupported agent or disabled Stop logging), use `read` to inspect the screen.
+`wait` (default `until=settled`) returns as soon as the tab's agent is not `working`. With `since`, Claude Code and Grok tabs with Stop logging enabled wait for a Stop hook or a new `blocked` prompt after that time. If the agent goes idle after `since` and no Stop arrives within five seconds, the wait also settles and `reply since=` can return `no_new_reply`. Other tabs require an agent-driven state change or a finished turn after that time. Enter or Esc can clear a blocked prompt locally and update `agentActivityChangedAt` without satisfying the wait. Pass the `sentAt` from `send` so that `wait` does not settle on the idle state from before the message. It blocks for at most `timeout` ms (default 60000, maximum 85000) and then returns `settled: false`; call it again to keep waiting. It fails with `activity_unknown` for tabs that don't report agent activity, such as plain shells.
+
+If `wait` reports `blocked`, inspect the prompt with `read` and follow the startup rules above. Once idle, call `reply` with the same `since`. Only replies that ended strictly after that time qualify. An older or equal reply gives `no_new_reply`. An idle title can arrive before a Claude Code or Grok Stop hook or a Codex transcript update. With `since`, TAT retries an idle Claude Code, Codex, Grok or agy tab for up to two seconds and returns `no_new_reply` if still waiting, even on the first turn. Retry briefly if that happens. Otherwise, `no_reply` means no finished reply is known yet. For `reply_unavailable` (unsupported agent or disabled Stop logging), use `read` to inspect the screen.
 
 The example below shows a full round trip from inside a tab. Check `ok` at each step, `ready` before sending and `settled` before reading the result.
 
@@ -351,7 +364,7 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:reply id="$child" since="$se
 obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_ID" id="$child"
 ```
 
-Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, `reply_unavailable`, `no_reply`, `no_new_reply`, and `failed` for anything else.
+Error codes: `missing_flag`, `bad_flag`, `not_found`, `self_target`, `not_opened_by_caller`, `busy`, `ready_unknown`, `not_ready`, `not_submitted`, `not_accepting_input`, `activity_unknown`, `reply_unavailable`, `no_reply`, `no_new_reply`, `confirmation_pending`, and `failed` for anything else.
 
 ### Sandboxes
 
@@ -402,7 +415,7 @@ obsidian-cli vault="$TAT_VAULT" terminal-agent-tabs:close caller="$TAT_SESSION_I
 - Every command prints one line of JSON. Check `"ok"`; the exit code is always 0.
 - Use `obsidian-cli`, never `obsidian` (it can hang when piped).
 - Run `obsidian-cli` calls one at a time, never several in parallel: overlapping calls occasionally print their JSON and never exit (stop such a process with `kill -9`). Treat the JSON line as the answer; `wait` can take up to 85 seconds.
-- If the other agent shows a question or picker, look with `read id=<sessionId>` and answer with `send ... key=down,enter`, `key=1`, or `key=esc`.
+- Check `ready` before sending. On `blocked` or `confirmation_pending`, use `read`. Dismiss announcements with `send key=esc`, then `wait until=ready`. Never answer confirmations (trust, consent, sign-in). Tell the person.
 - Only send to and close tabs you opened.
 ````
 

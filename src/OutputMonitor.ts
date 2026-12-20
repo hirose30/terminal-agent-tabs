@@ -19,7 +19,7 @@ export type OutputEvent =
 export type OutputEventCallback = (sessionId: string, event: OutputEvent) => void;
 
 /** CLI-specific visible-screen rules. Unknown CLIs keep the legacy text checks only. */
-export type OutputDetectionProfile = 'codex' | 'generic' | 'agy';
+export type OutputDetectionProfile = 'codex' | 'generic' | 'agy' | 'grok' | 'claude';
 
 export interface OutputFeedContext {
 	profile: OutputDetectionProfile;
@@ -186,7 +186,7 @@ const DETECTION_RULES: DetectionRule[] = [
 	...ACTION_NEEDED_PATTERNS.map((pattern, index): DetectionRule => ({
 		id: `legacy-action-${index}`,
 		priority: 500 - index,
-		profiles: ['generic'],
+		profiles: ['generic', 'claude'],
 		matches: (input) => pattern.test(input.recentText),
 		event: (input) => ({
 			kind: 'action_needed',
@@ -194,6 +194,7 @@ const DETECTION_RULES: DetectionRule[] = [
 		}),
 	})),
 	...TASK_COMPLETE_PATTERNS.map((pattern, index): DetectionRule => ({
+		profiles: ['generic'],
 		id: `legacy-complete-${index}`,
 		priority: 300 - index,
 		matches: (input) => pattern.test(input.recentText),

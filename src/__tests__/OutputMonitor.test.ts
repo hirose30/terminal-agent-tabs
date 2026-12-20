@@ -57,6 +57,23 @@ describe('OutputMonitor', () => {
 			}));
 		});
 
+		it.each(['claude', 'codex', 'grok', 'agy'] as const)('leaves %s completion to its hook or transcript', profile => {
+			const cb = vi.fn();
+			monitor.onEvent(cb);
+			monitor.feed('s1', 'Task completed successfully', { profile });
+			vi.advanceTimersByTime(3000);
+			expect(cb).not.toHaveBeenCalled();
+		});
+
+		it.each(['grok', 'agy'] as const)('ignores quoted permission requests in %s transcripts', profile => {
+			const cb = vi.fn();
+			monitor.onEvent(cb);
+			const text = 'Tool needs your permission to run';
+			monitor.feed('s1', text, { profile, getVisibleText: () => text });
+			vi.advanceTimersByTime(3000);
+			expect(cb).not.toHaveBeenCalled();
+		});
+
 		it('fires task_complete for completion message after idle', () => {
 			const cb = vi.fn();
 			monitor.onEvent(cb);

@@ -5,7 +5,7 @@ export const READY_QUIET_MS = 1000;
 export const READY_MAX_SETTLE_MS = 5000;
 
 export function supportsReadiness(kind: ResolvedAgentKind): boolean {
-	return kind === 'claude' || kind === 'codex' || kind === 'agy';
+	return kind !== 'none';
 }
 
 export interface Readiness {

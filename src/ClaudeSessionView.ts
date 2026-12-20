@@ -342,6 +342,12 @@ export class ClaudeSessionView extends ItemView {
 			this.updateHeaderText(title);
 		});
 
+		const checkStartup = () => {
+			if (!this.isExited) this.plugin.sessionManager.checkStartupScreen(this.sessionId, this.getVisibleTerminalText());
+		};
+		this.terminal.onWriteParsed(checkStartup);
+		this.terminal.onResize(checkStartup);
+
 		this.terminal.onData((data: string) => {
 			// Enter or a lone Esc while blocked means the user answered or
 			// cancelled the prompt (Esc-cancel emits no Stop hook and no
@@ -682,7 +688,7 @@ export class ClaudeSessionView extends ItemView {
 		// Titles reach here from both xterm's onTitleChange and the OscParser
 		// path; peel the activity prefix off in one place so tab/header text
 		// stays clean and the state lands on the session either way.
-		const kind = this.plugin.sessionManager.getOutputDetectionProfile(this.sessionId);
+		const kind = this.plugin.sessionManager.getSession(this.sessionId)?.agentKind;
 		const { state, cleanTitle } = parseTitleActivity(title, kind);
 		if (state) {
 			this.plugin.sessionManager.updateSessionActivity(

@@ -6,43 +6,14 @@ import type { HookEvent } from './HookEventMonitor';
 import { makeReply } from './LastReply';
 import type { PublicReply } from './PublicApi';
 
-const hookName = 'terminal-agent-tabs';
 const events = ['SessionStart', 'PreInvocation', 'Stop'] as const;
 
 // Shared across vaults. Only agy tabs receive the two path variables.
 const command = 'if [ -n "$TAT_SESSION_ID" ] && [ -n "$TAT_AGY_RELAY" ] && [ -n "$TAT_AGY_EVENTS" ]; then python3 "$TAT_AGY_RELAY" agy "$TAT_AGY_EVENTS" --tat-session "$TAT_SESSION_ID"; fi; echo "{}"';
 
-export function ensureAgyHooks(home: string): void {
-	const dir = path.join(home, '.gemini', 'config');
-	const file = path.join(dir, 'hooks.json');
-	const spec = Object.fromEntries(events.map(event => [event, [{ command }]]));
-	fs.mkdirSync(dir, { recursive: true });
-	if (!fs.existsSync(file)) {
-		fs.writeFileSync(file, JSON.stringify({ [hookName]: spec }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-		return;
-	}
-	const stat = fs.lstatSync(file);
-	if (!stat.isFile()) throw new Error('Unexpected hooks file');
-	const original = fs.readFileSync(file, 'utf8');
-	const hooks = JSON.parse(original) as Record<string, unknown>;
-	if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw new Error('Invalid hooks file');
-	if (hookName in hooks) {
-		const existing = hooks[hookName] as Record<string, unknown>;
-		if (events.every(event => JSON.stringify(existing?.[event]) === JSON.stringify(spec[event])) && existing.enabled !== false) return;
-		throw new Error('Existing hook name in use');
-	}
-	// Preserve unrelated hooks. Never truncate a live config on a failed write.
-	const temp = file + '.' + crypto.randomUUID();
-	const entry = JSON.stringify({ [hookName]: spec }, null, 2).slice(1, -1).trimEnd();
-	const merged = original.replace('{', () => '{' + entry + (Object.keys(hooks).length ? ',' : ''));
-	fs.writeFileSync(temp, merged, { mode: stat.mode, flag: 'wx' });
-	try {
-		if (fs.readFileSync(file, 'utf8') !== original) throw new Error('Concurrent hooks edit');
-		fs.renameSync(temp, file);
-	} finally {
-		if (fs.existsSync(temp)) fs.unlinkSync(temp);
-	}
-}
+export const agyHookConfig = {
+	'terminal-agent-tabs': Object.fromEntries(events.map(event => [event, [{ command }]]))
+};
 
 export function isAgyId(id: unknown): id is string {
 	return typeof id === 'string' && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id);

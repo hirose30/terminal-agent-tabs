@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agyScreen, ensureAgyHooks, handleAgyHook, readAgyReply } from '../AgyAgent';
+import { agyScreen, handleAgyHook, readAgyReply } from '../AgyAgent';
+import { installManagedHooks, relayEnv } from '../ManagedHooks';
 import { nextAgentActivity } from '../AgentActivity';
 import { nextReadyTime, readyAt } from '../AgentReadiness';
 import { parseHookLine } from '../HookEventMonitor';
@@ -30,9 +31,9 @@ describe('agy hooks', () => {
 		const file = path.join(home, '.gemini', 'config', 'hooks.json');
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, '{"other":{"enabled":false}}');
-		ensureAgyHooks(home);
+		installManagedHooks('agy', home);
 		const first = fs.readFileSync(file, 'utf8');
-		ensureAgyHooks(home);
+		installManagedHooks('agy', home);
 		expect(fs.readFileSync(file, 'utf8')).toBe(first);
 		const hooks = JSON.parse(first) as Record<string, Record<string, { command: string }[]>>;
 		expect(hooks.other).toEqual({ enabled: false });
@@ -40,7 +41,7 @@ describe('agy hooks', () => {
 		expect(Object.keys(spec)).toEqual(['SessionStart', 'PreInvocation', 'Stop']);
 		const log = path.join(home, 'events.jsonl');
 		const run = (tab: string) => execFileSync('sh', ['-c', spec.PreInvocation[0].command], {
-			env: { PATH: process.env.PATH, TAT_AGY_RELAY: path.resolve('resources/hook-relay.py'), TAT_AGY_EVENTS: log, TAT_SESSION_ID: tab },
+			env: { PATH: process.env.PATH, ...relayEnv('agy', path.resolve('resources/hook-relay.py'), log), TAT_SESSION_ID: tab },
 			input: JSON.stringify({ hookEventName: 'PreInvocation', conversationId: id, initialNumSteps: 1, lastUserInput: 'private' })
 		});
 		expect(run('').toString().trim()).toBe('{}');
@@ -53,12 +54,12 @@ describe('agy hooks', () => {
 
 	it('creates a new file and refuses damaged files and name conflicts', () => {
 		const home = tempHome();
-		ensureAgyHooks(home);
+		installManagedHooks('agy', home);
 		const file = path.join(home, '.gemini', 'config', 'hooks.json');
 		expect(fs.readFileSync(file, 'utf8')).toContain('terminal-agent-tabs');
 		for (const original of ['{', '[]', '{"terminal-agent-tabs":{"enabled":false}}']) {
 			fs.writeFileSync(file, original);
-			expect(() => ensureAgyHooks(home)).toThrow();
+			expect(() => installManagedHooks('agy', home)).toThrow();
 			expect(fs.readFileSync(file, 'utf8')).toBe(original);
 		}
 	});

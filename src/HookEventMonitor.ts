@@ -5,11 +5,13 @@
  */
 
 import { parseAgyHook, type AgyHook } from './AgyAgent';
+import { grokHookEvent } from './GrokAgent';
 import * as fs from 'fs';
 import type { NotificationType } from './types';
 import { isOverSizeLimit, planRotation, applyRotationPlan } from './HookLogMaintenance';
 
 export interface HookEvent {
+	silentActivity?: 'osc-idle' | 'osc-working' | 'hook-stop';
 	notificationType: NotificationType;
 	notificationTitle: string;
 	soundKind: 'action' | 'complete' | 'event';
@@ -232,6 +234,7 @@ export function parseHookLine(line: string): HookEvent | null {
 	if (rawEventType === 'agy') return parseAgyHook(payload, tatSessionId, loggedAtMs);
 	const agentSessionId =
 		(typeof payload.session_id === 'string' && payload.session_id.trim()) || undefined;
+	if (rawEventType === 'grok') return grokHookEvent(payload, { tatSessionId, agentSessionId, loggedAtMs });
 	const rawNotificationType =
 		(typeof payload.notification_type === 'string' && payload.notification_type.trim()) || undefined;
 	const toolName =
