@@ -16,6 +16,8 @@ export interface Rule {
 	all: readonly RegExp[];
 	lines?: RegExp | readonly RegExp[];
 	withoutHooks?: boolean;
+	/** A digit selects a menu item instead of editing text. */
+	numbered?: boolean;
 	outcome: Outcome;
 }
 

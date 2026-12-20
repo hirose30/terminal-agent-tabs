@@ -9,7 +9,8 @@ const approval = /Would you like to (?:run the following command|make the follow
 const selected = /^[›>]\s*\d+\.\s+\S/m;
 
 function prompt(id: string, priority: number, lines: Rule['lines'], message: RegExp | string, ...all: RegExp[]): Rule {
-	return { id, priority, lines, region: 'flat', all, outcome: { type: 'screen', state: 'blocked', message } };
+	const numbered = lines === selected || (Array.isArray(lines) && lines.includes(selected));
+	return { id, priority, lines, numbered, region: 'flat', all, outcome: { type: 'screen', state: 'blocked', message } };
 }
 
 export const codex: Definition = {

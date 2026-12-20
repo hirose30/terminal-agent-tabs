@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs';
 import { parseCodexResult } from './CodexMessage';
 
-const MAX_BYTES = 8 * 1024 * 1024;
+const CHUNK_BYTES = 512 * 1024;
 const FALLBACK_MS = 2500;
 
 /** One cursor per launch. Read only appended complete lines, including quick
@@ -9,6 +9,7 @@ const FALLBACK_MS = 2500;
 export class CodexCompletion {
 	private file?: string;
 	private offset = 0;
+	private partial: Buffer[] = [];
 	private latestEnd = -Infinity;
 	private working = false;
 	private startedAt = -Infinity;
@@ -28,22 +29,14 @@ export class CodexCompletion {
 	}
 
 	async poll(file: string | undefined, now: number): Promise<{ message?: string; endedAt: number }[]> {
-		const rows = file ? await this.appended(file).catch(() => null) : null;
-		if (rows === null) {
-			if (this.idleAt === undefined || now - this.idleAt < FALLBACK_MS) return [];
-			const endedAt = this.idleAt;
-			this.idleAt = undefined;
-			this.replayThrough = now;
-			return [{ message: 'Codex finished its turn.', endedAt }];
-		}
-		const messages = [];
-		for (const row of rows) {
+		const messages: { message?: string; endedAt: number }[] = [];
+		const readable = file && await this.readAppended(file, row => {
 			const result = parseCodexResult(row);
-			if (!result) continue;
+			if (!result) return;
 			// Codex writes one task_complete or turn_aborted per turn ID.
 			// The byte cursor handles appends and the cutoff handles rewinds.
 			const { endedAt: ended, aborted, text } = result;
-			if (ended <= this.replayThrough) continue;
+			if (ended <= this.replayThrough) return;
 			this.latestEnd = Math.max(this.latestEnd, ended);
 			if (ended >= this.startedAt) {
 				this.idleAt = undefined;
@@ -51,29 +44,47 @@ export class CodexCompletion {
 			}
 			const message = aborted ? undefined : text?.slice(0, 200) ?? 'Codex finished its turn.';
 			messages.push({ message, endedAt: ended });
-		}
-		return messages;
+		}).catch(() => false);
+		if (readable || messages.length || this.idleAt === undefined || now - this.idleAt < FALLBACK_MS) return messages;
+		const endedAt = this.idleAt;
+		this.idleAt = undefined;
+		this.replayThrough = now;
+		return [{ message: 'Codex finished its turn.', endedAt }];
 	}
 
-	private async appended(file: string): Promise<string[]> {
+	private async readAppended(file: string, consume: (row: string) => void): Promise<boolean> {
 		const { size } = await fs.stat(file);
 		if (file !== this.file || size < this.offset) {
 			// Ordinary appends still accept out-of-order completions.
 			this.replayThrough = Math.max(this.replayThrough, this.latestEnd);
 			this.offset = 0;
+			this.partial = [];
 			this.file = file;
 		}
-		if (size === this.offset) return [];
-		const start = Math.max(this.offset, size - MAX_BYTES);
+		if (size === this.offset) return true;
 		const handle = await fs.open(file, 'r');
 		try {
-			const data = Buffer.alloc(size - start);
-			const { bytesRead } = await handle.read(data, 0, data.length, start);
-			const end = data.lastIndexOf(10, bytesRead - 1);
-			if (end < 0) return [];
-			const first = start === this.offset ? 0 : data.indexOf(10) + 1;
-			this.offset = start + end + 1;
-			return data.toString('utf8', first, end).split('\n');
+			// Retain only an unfinished record across chunks and polls. Decode
+			// after the newline so a UTF-8 character may straddle any read.
+			while (this.offset < size) {
+				const data = Buffer.alloc(Math.min(CHUNK_BYTES, size - this.offset));
+				const { bytesRead } = await handle.read(data, 0, data.length, this.offset);
+				if (!bytesRead) break;
+				let start = 0;
+				while (start < bytesRead) {
+					const end = data.indexOf(10, start);
+					if (end < 0) {
+						this.partial.push(data.subarray(start, bytesRead));
+						break;
+					}
+					const line = data.subarray(start, end);
+					consume((this.partial.length ? Buffer.concat([...this.partial, line]) : line).toString('utf8'));
+					this.partial = [];
+					start = end + 1;
+				}
+				this.offset += bytesRead;
+			}
+			return true;
 		} finally {
 			await handle.close();
 		}

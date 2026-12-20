@@ -95,7 +95,7 @@ export interface Session {
 	lastInputAt?: number;
 	lastSubmissionAt?: number;
 	blockedByHookAt?: number;
-	promptShownAt?: number;
+	pendingPrompt?: number | 'answered';
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;

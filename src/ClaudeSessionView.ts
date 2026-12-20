@@ -1013,9 +1013,11 @@ export class ClaudeSessionView extends ItemView {
 						this.terminal.write(data);
 						this.scrollbackDirty = true;
 						// Feed output monitor for pattern detection and last-line tracking
+						const session = this.plugin.sessionManager.getSession(this.sessionId);
 						this.plugin.outputMonitor.feed(this.sessionId, data, {
 							profile: this.plugin.sessionManager.getOutputDetectionProfile(this.sessionId),
-							hooks: this.plugin.sessionManager.getSession(this.sessionId)?.capabilities?.hooks,
+							agentKind: session?.agentKind,
+							hooks: session?.capabilities?.hooks,
 							getVisibleText: () => this.getVisibleTerminalText(),
 							onPrompt: blocked => {
 								const session = this.plugin.sessionManager.getSession(this.sessionId);

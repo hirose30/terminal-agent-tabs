@@ -785,7 +785,7 @@ export class SessionManager {
 				session.process.stdin.write(data);
 				if (isPromptAnswer(data)) {
 					session.lastInputAt = Date.now();
-					this.plugin.outputMonitor.answerPrompt(sessionId);
+					this.plugin.outputMonitor.answerPrompt(sessionId, data);
 				}
 				// A hooks-off working frame can supersede the pre-submit idle title.
 				if (!session.capabilities?.hooks && session.titleState === 'idle' && !session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
@@ -819,7 +819,8 @@ export class SessionManager {
 
 	applyHook(id: string, event: HookEvent, notify: () => void): void {
 		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply) =>
-			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true }));
+			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
+				permission: event.rawNotificationType === 'permission_prompt' }));
 	}
 
 	getReplyMode(sessionId: string): ReplyMode {
@@ -843,8 +844,16 @@ export class SessionManager {
 		if (!session || session.status !== 'running') return;
 		session.settlement?.render(text);
 		const screen = startupScreen(text);
-		if (!screen && session.capabilities?.hooks && session.blockedByHookAt === undefined
-			&& agents[session.agentKind].visiblePrompt?.test(text)) session.promptShownAt ??= Date.now();
+		const prompt = agents[session.agentKind].visiblePrompt;
+		if (prompt && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
+			if (!screen && prompt.test(text)) {
+				if (typeof session.pendingPrompt !== 'number') session.pendingPrompt = Date.now();
+			} else if (typeof session.pendingPrompt === 'number') {
+				// Retire the menu. Only its delayed permission notification
+				// can still need the answer, never a new PreToolUse picker.
+				session.pendingPrompt = (session.lastInputAt ?? -Infinity) > session.pendingPrompt ? 'answered' : undefined;
+			}
+		}
 		if (screen === session.startupScreen) return;
 		session.startupScreen = screen;
 		session.readiness = undefined;

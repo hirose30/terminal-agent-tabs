@@ -37,10 +37,11 @@ export interface ActivityOptions {
 	reply?: string;
 	loggedAtMs?: number;
 	hook?: boolean;
+	permission?: boolean;
 }
 
 export function applyActivity(session: Session, event: AgentActivityEvent,
-	{ source, reply, loggedAtMs, hook }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
+	{ source, reply, loggedAtMs, hook, permission }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
 	// The trailing composer sample may run after a new prompt has been sent.
 	const composer = event === 'screen-idle' && session.capabilities?.hooks;
 	const sampled = !hook && (composer || event === 'screen-ready' || event === 'hook-stop');
@@ -70,13 +71,17 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	// that observation once, so an answer cannot mask the next prompt.
 	if ((event === 'osc-blocked' || event === 'screen-blocked') && !session.startupScreen
 		&& session.capabilities?.hooks && session.blockedByHookAt === undefined) {
-		session.promptShownAt ??= at;
+		session.pendingPrompt ??= at;
+	} else if (event === 'osc-working' && agents[session.agentKind].visiblePrompt) {
+		session.pendingPrompt = undefined;
 	}
 	if (event === 'hook-blocked') {
 		if (at <= (session.lastTurnEndedAt?.getTime() ?? -Infinity)
 			|| at < Math.max(session.lastSubmissionAt ?? -Infinity, session.blockedByHookAt ?? -Infinity)) return;
-		const shown = Math.min(at, session.promptShownAt ?? at);
-		session.promptShownAt = undefined;
+		const pending = session.pendingPrompt;
+		session.pendingPrompt = undefined;
+		if (permission && pending === 'answered') return;
+		const shown = typeof pending === 'number' ? Math.min(at, pending) : at;
 		if ((session.lastInputAt ?? -Infinity) > shown) return;
 	} else if (hook || event === 'hook-stop') {
 		// An accepted picker can follow a buffered spinner. A Stop for
@@ -84,7 +89,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		const since = event === 'hook-stop' ? session.blockedByHookAt ?? previous : previous;
 		if (at < since) return;
 		if (event === 'osc-working' || event === 'hook-working') session.lastSubmissionAt = at;
-		if (at >= (session.promptShownAt ?? Infinity)) session.promptShownAt = undefined;
+		if (session.pendingPrompt === 'answered' || at >= (session.pendingPrompt ?? Infinity)) session.pendingPrompt = undefined;
 	}
 	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
 		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;

@@ -37,7 +37,7 @@ export const grok: Definition = {
 	],
 	screens: [
 		{
-			id: 'permission', priority: 30, region: 'flat', withoutHooks: true,
+			id: 'permission', numbered: true, priority: 30, region: 'flat', withoutHooks: true,
 			all: [/\d+ \([●○]\) Yes, proceed/, /\d+ \([●○]\) No, reject/, /Tab:(?:next option|permission)/],
 			outcome: { type: 'screen', state: 'blocked', message: 'Tool permission requested' }
 		},

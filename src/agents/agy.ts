@@ -22,7 +22,7 @@ export const agy: Definition = {
 	resume: 'agy-conversation', args: { resume: '--conversation' }, readiness, titles: prefixTitles,
 	screens: [
 		{
-			id: 'approval', priority: 40, region: 'lines',
+			id: 'approval', numbered: true, priority: 40, region: 'lines',
 			all: [/^>\s*\d+\.\s+\S/m, /↑\/↓ Navigate/, /Run this command\?|Requesting permission for:/, /esc to cancel/i],
 			outcome: { type: 'screen', state: 'blocked', message: 'Command approval requested.' }
 		},

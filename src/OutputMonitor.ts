@@ -25,6 +25,8 @@ export type OutputEventCallback = (sessionId: string, event: OutputEvent) => boo
 export type OutputDetectionProfile = import('./AgentProfile').ResolvedAgentKind | 'generic';
 
 export interface OutputFeedContext {
+	/** Actual tab kind, even when notifications use a fallback profile. */
+	agentKind?: import('./AgentProfile').ResolvedAgentKind;
 	profile: OutputDetectionProfile;
 	hooks?: boolean;
 	/** Report prompt transitions separately from debounced notifications. */
@@ -52,6 +54,7 @@ export class OutputMonitor {
 		hooks: boolean;
 		blocked: boolean;
 		sampledPrompt?: boolean;
+		idleComposer?: RegExp;
 		onPrompt?: OutputFeedContext['onPrompt'];
 		sampleTimer: (() => void) | null;
 		lastNotifiedPattern: string;
@@ -87,6 +90,7 @@ export class OutputMonitor {
 		}
 		if (context) {
 			buf.profile = context.profile;
+			buf.idleComposer = definition(context.agentKind ?? context.profile).idleComposer;
 			buf.onPrompt = context.onPrompt;
 			buf.hooks = context.hooks ?? true;
 			buf.getVisibleText = context.getVisibleText;
@@ -144,9 +148,15 @@ export class OutputMonitor {
 	}
 
 	/** A second approval can replace the first between two samples. */
-	answerPrompt(sessionId: string): void {
+	answerPrompt(sessionId: string, data: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
 		if (!buf || (!buf.blocked && !buf.sampledPrompt)) return;
+		if (data !== '\r' && data !== '\x1b' && data !== '\x03') {
+			if (!/^\d$/.test(data)) return;
+			// A prior menu can remain visible above the current field.
+			const input = regions(buf.getVisibleText?.() ?? '');
+			if (!matchRule(definition(buf.profile).screens, input, buf.hooks)?.numbered) return;
+		}
 		buf.blocked = false;
 		buf.sampledPrompt = false;
 		buf.lastNotifiedPattern = '';
@@ -177,7 +187,7 @@ export class OutputMonitor {
 		if (rendered !== undefined && !(outcome?.type === 'screen' && outcome.state === 'working')) return;
 		const blocked = outcome?.type === 'screen' && outcome.state === 'blocked';
 		if (agent.screenDelayMs && !settled) {
-			if (buf.hooks && agent.idleComposer?.test(input.lines)) {
+			if (buf.hooks && buf.idleComposer?.test(input.lines)) {
 				this.emit(sessionId, { kind: 'screen', screen: 'idle' });
 			}
 			// Prompt state can change during redraws. Preserve the original

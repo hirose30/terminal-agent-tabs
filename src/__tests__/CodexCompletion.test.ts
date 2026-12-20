@@ -147,6 +147,28 @@ describe('Codex completion notifications', () => {
 		}
 	});
 
+	it.each([true, false])('reads every result across a large append, first discovery %s', async first => {
+		if (!first) {
+			appendFileSync(file, line(1050));
+			expect(await monitor.poll(file, 1100)).toHaveLength(1);
+		}
+		const chunk = JSON.stringify({ type: 'response_item', text: 'x'.repeat(32768) }) + '\n';
+		appendFileSync(file, line(1200, 'A') + chunk.repeat(260) + aborted(1400, 'B') + line(1500, 'C'));
+		expect(await monitor.poll(file, 1600)).toEqual([
+			{ message: 'reply 1200', endedAt: 1200 }, { endedAt: 1400 }, { message: 'reply 1500', endedAt: 1500 }
+		]);
+		expect(await monitor.poll(file, 1700)).toEqual([]);
+	});
+
+	it('preserves an incomplete multibyte result across reads and polls', async () => {
+		const data = Buffer.from(line(1300).replace('reply 1300', '返事' + 'x'.repeat(1024 * 1024)));
+		const split = data.indexOf('返') + 1;
+		appendFileSync(file, data.subarray(0, split));
+		expect(await monitor.poll(file, 1400)).toEqual([]);
+		appendFileSync(file, data.subarray(split));
+		expect(await monitor.poll(file, 1500)).toEqual([{ message: '返事' + 'x'.repeat(198), endedAt: 1300 }]);
+	});
+
 	it('uses only the cursor for repeated polls after 1000 turns', async () => {
 		for (let i = 0; i < 1000; i++) {
 			appendFileSync(file, line(1100 + i, String(i)));

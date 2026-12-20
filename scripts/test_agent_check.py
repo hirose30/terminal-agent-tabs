@@ -96,9 +96,9 @@ class EndMeasurement(unittest.TestCase):
 
 
 class SendTimeout(unittest.TestCase):
-    def exercise(self, twice, output):
+    def exercise(self, twice, output, startup=(True, True)):
         with TemporaryDirectory() as root:
-            check = Check(SimpleNamespace(only="S1,S2,C3,C2", slow=False, cwd=Path(root), vault="tat-uat"))
+            check = Check(SimpleNamespace(only="S1,S2,C3,C2,C1,K1", slow=False, cwd=Path(root), vault="tat-uat"))
             lifecycle = []
 
             @contextmanager
@@ -111,7 +111,13 @@ class SendTimeout(unittest.TestCase):
                     lifecycle.append("close " + check.sid)
 
             check.tab = tab
-            check.startup = Mock(return_value=(True, "", "❯"))
+
+            def start(r, check_c1):
+                attempt = len(lifecycle) // 2
+                check.judge("C1", startup[attempt], f"startup {attempt + 1}")
+                return startup[attempt], "", "❯"
+
+            check.startup = Mock(side_effect=start)
             check.sessions = lambda: {check.sid: {"agentKind": "grok", "title": "", "agentActivity": "idle"}}
             check.turn = Mock(return_value=5)
             sent = b'{"ok":true,"submitted":true,"sentAt":"on-time"}'
@@ -121,14 +127,25 @@ class SendTimeout(unittest.TestCase):
                 check.regular()
             self.assertEqual(lifecycle, ["open 0", "close 0", "open 2", "close 2"])
             self.assertEqual(check.startup.call_count, 2)
+            self.assertEqual(check.rows["C1"]["result"], "PASS" if all(startup) else "FAIL")
+            self.assertIn("first PASS grok", check.rows["K1"]["evidence"])
+            self.assertIn("retry PASS grok", check.rows["K1"]["evidence"])
+            for attempt in ["startup 1", "startup 2"]:
+                self.assertIn(attempt, check.rows["C1"]["evidence"])
             if twice:
                 check.turn.assert_not_called()
                 for key in ["S1", "S2", "C3"]:
+                    check.judge(key, False, "late timing")
                     self.assertEqual(check.rows[key]["result"], "SKIP")
                     self.assertIn("timed out", check.rows[key]["evidence"])
             else:
                 check.turn.assert_called_once_with("on-time")
                 self.assertEqual(check.rows["C2"]["result"], "PASS")
+
+    def test_startup_failure_on_either_attempt_survives_retry(self):
+        for startup in [(True, False), (False, True)]:
+            with self.subTest(startup=startup):
+                self.exercise(False, b"", startup)
 
     def test_fresh_retry_and_skip_after_second_hang(self):
         for twice in [False, True]:

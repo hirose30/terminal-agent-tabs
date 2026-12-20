@@ -160,10 +160,15 @@ class Check:
             log(key, status, evidence)
 
     def judge(self, key, passed, evidence):
-        # Retain startup results on retry and timing skips during reply checks.
-        if key in self.rows:
+        prior = self.rows.get(key)
+        if prior and key in ("S1", "S2", "C3") and prior["result"] == "SKIP":
             return
-        self.result(key, "PASS" if passed else "FAIL", evidence)
+        status = "PASS" if passed else "FAIL"
+        if prior and key in ("C1", "K1"):
+            evidence = f"first {prior['result']} {prior['evidence']} | retry {status} {evidence}"
+            if prior["result"] == "FAIL":
+                status = "FAIL"
+        self.result(key, status, evidence)
 
     def call(self, action, *, measure_send=False, **flags):
         args = ["obsidian-cli", f"vault={self.a.vault}", "terminal-agent-tabs:" + action]
