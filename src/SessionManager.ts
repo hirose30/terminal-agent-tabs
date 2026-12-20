@@ -13,7 +13,7 @@ import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import { startupScreen } from './StartupScreen';
-import { nextReadyTime } from './AgentReadiness';
+import { nextReadyTime, supportsReadiness } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import { CodexSessionCapture, type CodexLaunch } from './CodexSessionCapture';
 import { countBlockedSessions, isAgentSignal, nextAgentActivity } from './AgentActivity';
@@ -993,7 +993,7 @@ export class SessionManager {
 		} else {
 			this.updateSessionActivity(id, 'screen-unblocked');
 			// Some TUIs leave the idle title unchanged across dismissal.
-			if (session.agentKind !== 'none') this.updateSessionActivity(id, 'osc-idle');
+			if (supportsReadiness(session.agentKind)) this.updateSessionActivity(id, 'osc-idle');
 		}
 	}
 

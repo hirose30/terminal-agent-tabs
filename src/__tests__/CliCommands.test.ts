@@ -598,7 +598,7 @@ describe('startup and submission', () => {
 		expect(parse(await handleSend(ctx, { ...send, force: 'true', noenter: 'true' }))).toMatchObject({ ok: true, submitted: null });
 	});
 
-	it.each(['none', 'codex', 'claude'] as const)('holds %s startup and refuses even forced text', async agentKind => {
+	it.each(['none', 'codex', 'claude', 'grok', 'agy'] as const)('holds %s startup and refuses even forced text', async agentKind => {
 		const reason = 'Confirmation: folder trust';
 		const target = info({ agentKind, startupScreen: reason, agentActivity: 'blocked', agentReadyAt: null });
 		const api = fakeApi([target]);
