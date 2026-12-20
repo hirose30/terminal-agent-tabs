@@ -377,6 +377,16 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName('Agent hook notifications').setHeading();
 
 		new Setting(containerEl)
+			.setName('Install managed hooks')
+			.setDesc('Write ~/.grok/hooks/terminal-agent-tabs.json on Grok launch and add the terminal-agent-tabs entry to ~/.gemini/config/hooks.json on agy launch. The hook command runs only inside TAT tabs. Turn off to leave files untouched and disable tracking in new Grok and agy tabs.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.installManagedHooks)
+				.onChange(async value => {
+					this.plugin.settings.installManagedHooks = value;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
 			.setName('Enable hook notifications')
 			.setDesc('Show Obsidian notices from events emitted by CLI hooks.')
 			.addToggle((toggle) => toggle

@@ -80,7 +80,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `CliCommands.ts` | Startup waits, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
 | `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
-| `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths |
+| `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths. ManagedHooks and SettingsMigration tests cover the default-on switch, disabled launches and existing files. |
 | `HookEventMonitor.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |

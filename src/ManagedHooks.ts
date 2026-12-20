@@ -1,9 +1,19 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import type { ResolvedAgentKind } from './AgentProfile';
 import { agyHookConfig } from './AgyAgent';
 import { grokHome, grokHookConfig } from './GrokAgent';
 
 type ManagedAgent = 'agy' | 'grok';
+
+// Decide once per launch. Disabling installation also withholds the relay
+// environment from hooks left on disk by a previous launch.
+export function prepareManagedHooks(kind: ResolvedAgentKind, enabled: boolean, home: string, relay: string, log: string) {
+	if (kind !== 'agy' && kind !== 'grok') return { kind, env: {} };
+	if (!enabled) return { kind: 'none' as const, env: {} };
+	installManagedHooks(kind, home);
+	return { kind, env: relayEnv(kind, relay, log) };
+}
 
 // Keep the installed commands compatible and prevent nested CLIs of another
 // kind from receiving a usable relay configuration.

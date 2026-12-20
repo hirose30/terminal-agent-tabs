@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { migrateCliProfiles } from '../SettingsMigration';
+import { migrateCliProfiles, migrateHookInstallation } from '../SettingsMigration';
 
 describe('migrateCliProfiles — resumeStrategy preservation', () => {
 	it('preserves an explicit resumeStrategy from an array profile', () => {
@@ -60,4 +60,15 @@ describe('migrateCliProfiles — agent metadata', () => {
 			expect(migrate({ configDir })?.configDir).toBeUndefined();
 		});
 	}
+});
+
+describe('managed hook installation', () => {
+	it('defaults to on for missing or malformed settings', () => {
+		expect(migrateHookInstallation({})).toBe(true);
+		expect(migrateHookInstallation({ installManagedHooks: 'false' })).toBe(true);
+	});
+
+	it.each([true, false])('preserves a saved choice of %s', installManagedHooks => {
+		expect(migrateHookInstallation({ installManagedHooks })).toBe(installManagedHooks);
+	});
 });

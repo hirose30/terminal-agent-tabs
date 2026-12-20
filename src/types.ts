@@ -90,6 +90,8 @@ export interface Session {
 	headerText: string;
 	status: SessionStatus;
 	agentKind: ResolvedAgentKind;
+	/** Keep startup checks but suppress title and text heuristics for opted-out agents. */
+	managedHooksDisabled?: boolean;
 	startupScreen?: string;
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
@@ -146,6 +148,7 @@ export interface ClaudeCodeTabsSettings {
 	enableOsc52ClipboardSync: boolean;
 	/** Inject OSC 7 cwd reporting into spawned zsh shells so restore tracks the live directory. */
 	enableShellCwdTracking: boolean;
+	installManagedHooks: boolean;
 	enableHookNotifications: boolean;
 	enableHookNotificationSound: boolean;
 	hookEventsFilePath: string;
@@ -193,6 +196,7 @@ export const DEFAULT_SETTINGS: ClaudeCodeTabsSettings = {
 	enableWebglRenderer: true,
 	enableOsc52ClipboardSync: true,
 	enableShellCwdTracking: true,
+	installManagedHooks: true,
 	enableHookNotifications: false,
 	enableHookNotificationSound: false,
 	hookEventsFilePath: '',

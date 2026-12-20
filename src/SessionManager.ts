@@ -3,7 +3,7 @@ import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
 import { handleAgyHook, type AgyHook } from './AgyAgent';
 import { CodexCompletion } from './CodexCompletion';
-import { installManagedHooks, relayEnv } from './ManagedHooks';
+import { prepareManagedHooks } from './ManagedHooks';
 import { findRollout, readCodexReply } from './CodexReply';
 import { isStopMode, stopCompletion, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
@@ -212,7 +212,7 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(sessionId: string, profile: CliProfile, resumeKey?: string): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string, profile: CliProfile, resumeKey?: string) {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
@@ -241,22 +241,24 @@ export class SessionManager {
 			env.TAT_REAL_ZDOTDIR = process.env.ZDOTDIR || os.homedir();
 			env.ZDOTDIR = this.shellIntegrationDir();
 		}
-		const kind = resolveAgentKind(profile);
-		if (kind === 'agy' || kind === 'grok') {
-			try {
-				installManagedHooks(kind, os.homedir());
-				Object.assign(env, relayEnv(kind, path.join(this.pluginDir, 'resources', 'hook-relay.py'), this.plugin.getEffectiveHookEventsFilePath()));
-				if (kind === 'grok') {
-					if (resumeKey && resolveResumeStrategy(profile) === 'assign-id') env.TAT_GROK_ID = resumeKey;
-					env.TAT_GROK_STOP = this.plugin.settings.hookLogStopEnabled ? '1' : '0';
-					env.TAT_GROK_NOTIFY = this.plugin.settings.hookLogNotificationEnabled ? '1' : '0';
-				}
-			} catch (error) {
-				console.warn('[TerminalAgentTabs] Cannot install hooks for', kind, error);
-				new Notice(`Could not install hooks for ${profile.displayName}. Check the console for details.`);
+		const profileKind = resolveAgentKind(profile);
+		let kind = profileKind;
+		const settings = this.plugin.settings;
+		try {
+			const hooks = prepareManagedHooks(profileKind, settings.installManagedHooks, os.homedir(),
+				path.join(this.pluginDir, 'resources', 'hook-relay.py'), this.plugin.getEffectiveHookEventsFilePath());
+			kind = hooks.kind;
+			Object.assign(env, hooks.env);
+			if (kind === 'grok') {
+				if (resumeKey && resolveResumeStrategy(profile) === 'assign-id') env.TAT_GROK_ID = resumeKey;
+				env.TAT_GROK_STOP = settings.hookLogStopEnabled ? '1' : '0';
+				env.TAT_GROK_NOTIFY = settings.hookLogNotificationEnabled ? '1' : '0';
 			}
+		} catch (error) {
+			console.warn('[TerminalAgentTabs] Cannot install hooks for', kind, error);
+			new Notice(`Could not install hooks for ${profile.displayName}. Check the console for details.`);
 		}
-		return env;
+		return { kind, env, managedHooksDisabled: kind !== profileKind };
 	}
 
 	/** Register a listener for session state changes. Returns an unsubscribe function. */
@@ -632,7 +634,7 @@ export class SessionManager {
 			this.notifiedAgentProfiles.add(profile.id);
 			new Notice(`Could not detect the agent for ${profile.displayName}. If this command runs Claude Code or Codex, choose that agent kind in the profile settings.`);
 		}
-		const kind = resolveAgentKind(profile);
+		const { kind, env, managedHooksDisabled } = this.getSpawnEnv(sessionId, profile, resumeKey);
 		const captureCodexSession = kind === 'codex' || this.resolveResumeStrategy(profile) === 'continue-latest';
 		const codexSessionsDir = codexSessionsRoot(profile, os.homedir());
 		const capture = new CodexSessionCapture({
@@ -668,7 +670,7 @@ export class SessionManager {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv(sessionId, profile, resumeKey)
+				env
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {
@@ -709,6 +711,7 @@ export class SessionManager {
 			headerText: defaultHeader,
 			status: 'running',
 			agentKind: kind,
+			managedHooksDisabled,
 			agentActivity: 'unknown',
 			agentActivityChangedAt: null,
 			exitCode: null,
@@ -1047,6 +1050,8 @@ export class SessionManager {
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
+		// Grok spinner titles can otherwise leave a disabled tab stuck working.
+		if (session.managedHooksDisabled && event !== 'screen-blocked' && event !== 'screen-unblocked') return;
 		// Only the rendered screen can release a startup block, even after Esc.
 		if (session.startupScreen && event !== 'screen-blocked') return;
 		if (source !== 'default' && (event === 'osc-working' || event === 'osc-codex-idle')) {

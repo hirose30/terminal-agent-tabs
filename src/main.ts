@@ -25,7 +25,7 @@ import {
 	type TabLaunchConfig,
 } from './types';
 import { hookActivityEvent, preToolUseActivityEvent } from './AgentActivity';
-import { migrateCliProfiles, type LegacySettingsShape } from './SettingsMigration';
+import { migrateCliProfiles, migrateHookInstallation, type LegacySettingsShape } from './SettingsMigration';
 import { trimLogFileIfOversized } from './HookLogMaintenance';
 import {
 	createPublicApi,
@@ -145,7 +145,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
 			const session = this.sessionManager.getSession(sessionId);
-			if (!session || session.startupScreen) return;
+			if (!session || session.startupScreen || session.managedHooksDisabled) return;
 			if (event.kind === 'agy_screen') {
 				const activity = session.agentActivity;
 				if (event.screen === 'interrupted') this.sessionManager.updateSessionActivity(sessionId, 'hook-stop');
@@ -363,6 +363,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				loaded.enableOsc52ClipboardSync ?? DEFAULT_SETTINGS.enableOsc52ClipboardSync,
 			enableShellCwdTracking:
 				loaded.enableShellCwdTracking ?? DEFAULT_SETTINGS.enableShellCwdTracking,
+			installManagedHooks: migrateHookInstallation(loaded),
 			enableHookNotifications:
 				loaded.enableHookNotifications ?? DEFAULT_SETTINGS.enableHookNotifications,
 			enableHookNotificationSound:
