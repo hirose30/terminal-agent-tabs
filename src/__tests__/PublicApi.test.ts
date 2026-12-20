@@ -124,6 +124,11 @@ describe('toPublicSessionInfo', () => {
 		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind: 'codex', agentReadyAt: '2026-10-12T08:00:06.000Z' });
 	});
 
+	it.each(['grok', 'agy'] as const)('reports %s without readiness', agentKind => {
+		const session = makeSession({ agentKind, readiness: { deadline: 1, idleSince: 0 } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: null });
+	});
+
 	it('maps the last turn end time', () => {
 		const at = new Date('2026-10-12T08:01:00.000Z');
 		expect(toPublicSessionInfo(makeSession({ lastTurnEndedAt: at })).lastTurnEndedAt).toBe('2026-10-12T08:01:00.000Z');

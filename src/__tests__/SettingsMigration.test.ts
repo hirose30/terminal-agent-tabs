@@ -47,7 +47,7 @@ describe('migrateCliProfiles — agent metadata', () => {
 			cliProfiles: format === 'array' ? [{ id: 'custom', ...fields }] : { custom: fields }
 		}).find((p) => p.id === 'custom');
 
-		it.each(['auto', 'claude', 'codex', 'none'])(`preserves valid fields in ${format}: %s`, (agentKind) => {
+		it.each(['auto', 'claude', 'codex', 'none', 'grok', 'agy'])(`preserves valid fields in ${format}: %s`, (agentKind) => {
 			expect(migrate({ agentKind, configDir: ' ~/.custom ', resumeStrategy: 'none' }))
 				.toMatchObject({ agentKind, configDir: '~/.custom', resumeStrategy: 'none' });
 		});

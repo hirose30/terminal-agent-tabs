@@ -27,7 +27,7 @@ export const VAULT_ENV_VAR = 'TAT_VAULT';
 export interface PublicProfileInfo {
 	id: string;
 	name: string;
-	agentKind: 'claude' | 'codex' | 'none';
+	agentKind: ResolvedAgentKind;
 	isDefault: boolean;
 	supportsResume: boolean;
 }

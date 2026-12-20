@@ -19,7 +19,10 @@ describe('agent profile resolution', () => {
 		['claude-sg', 'custom', 'claude'], ['/usr/local/bin/claude-sg', 'custom', 'claude'],
 		['CLAUDE-SG.EXE', 'custom', 'claude'], ['C:\\bin\\CODEX-PRIV.EXE', 'custom', 'codex'],
 		['claude-sg', 'codex', 'codex'], ['codex-priv', 'claude', 'claude'],
-		['agy', 'custom', 'none'], ['grok', 'custom', 'none'],
+		['grok', 'custom', 'grok'], ['/bin/grok', 'custom', 'grok'], ['wrapper', 'grok', 'grok'],
+		['agy', 'custom', 'agy'], ['/bin/agy', 'custom', 'agy'], ['wrapper', 'agy', 'agy'],
+		['/bin/grok-priv', 'custom', 'grok'], ['agy-priv', 'custom', 'agy'],
+		['groking', 'custom', 'none'], ['agytool', 'custom', 'none'],
 		['cursor-agent', 'custom', 'none'], ['herdr', 'custom', 'none'],
 		['other', 'custom', 'none'], ['/bin/CODEX', 'custom', 'codex'],
 		['codex', 'claude', 'claude'], ['claude', 'codex', 'claude']
@@ -28,13 +31,13 @@ describe('agent profile resolution', () => {
 		expect(resolveAgentKind(profile({ executablePath, id, agentKind: 'auto' }))).toBe(expected);
 	});
 
-	it.each(['claude', 'codex', 'none'] as const)('prioritizes explicit kind %s', (agentKind) => {
+	it.each(['claude', 'codex', 'none', 'grok', 'agy'] as const)('prioritizes explicit kind %s', (agentKind) => {
 		expect(resolveAgentKind(profile({ agentKind, executablePath: `${agentKind}-priv` }))).toBe(agentKind);
 		expect(resolveAgentKind(profile({ agentKind, executablePath: 'claude', id: 'codex' }))).toBe(agentKind);
 	});
 
 	it.each([
-		['claude', 'assign-id'], ['codex', 'continue-latest'], ['none', 'none']
+		['claude', 'assign-id'], ['codex', 'continue-latest'], ['none', 'none'], ['grok', 'none'], ['agy', 'none']
 	] as const)('derives resume strategy for %s', (agentKind, expected) => {
 		expect(resolveResumeStrategy(profile({ agentKind }))).toBe(expected);
 		for (const resumeStrategy of ['assign-id', 'continue-latest', 'none'] as ResumeStrategy[]) {
@@ -53,7 +56,7 @@ describe('profile guidance', () => {
 		expect(shouldShowAgentNotice(cli, new Set())).toBe(notice);
 	});
 
-	it.each(['claude-squad', 'my-claude'])('respects explicit Neither for %s', (executablePath) => {
+	it.each(['claude-squad', 'my-claude'])('respects explicit None for %s', (executablePath) => {
 		const cli = profile({ executablePath, agentKind: 'none', supportsResume: true });
 		expect(resolveAgentKind(cli)).toBe('none');
 		expect(shouldShowResumeWarning(cli)).toBe(true);
@@ -141,8 +144,8 @@ describe('agent configuration launch environment', () => {
 			expect(agentConfigEnv(profile({ agentKind, configDir }), '/home/user')).toEqual({});
 		});
 
-	it('does not set variables for neither or an unknown executable', () => {
-		expect(agentConfigEnv(profile({ agentKind: 'none', executablePath: 'claude', configDir: '/private/config' }), '/home/user')).toEqual({});
+	it.each(['none', 'grok', 'agy'] as const)('does not set variables for %s', agentKind => {
+		expect(agentConfigEnv(profile({ agentKind, executablePath: 'claude', configDir: '/private/config' }), '/home/user')).toEqual({});
 		expect(agentConfigEnv(profile({ configDir: '/private/config' }), '/home/user')).toEqual({});
 	});
 
