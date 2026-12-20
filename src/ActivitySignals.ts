@@ -11,8 +11,8 @@ export function screenActivity(session: Session, event: OutputEvent, pollHooks?:
 	if (session.startupScreen) return;
 	const hooks = session.capabilities?.hooks;
 	if (event.kind === 'action_needed' && event.agentActivity === 'blocked') {
-		// Managed forced asks are sampled from the rendered prompt.
-		if (hooks && (session.lastInputAt ?? 0) > (session.settlement?.changedAt ?? Infinity)) return;
+		// The user can answer before the trailing sample sees the dialog.
+		if ((hooks || event.questionKeys) && (session.lastInputAt ?? 0) > (session.settlement?.changedAt ?? Infinity)) return;
 		return 'screen-blocked';
 	}
 	if (event.kind === 'activity_update') {
@@ -66,6 +66,8 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		}
 	}
 	if (session.startupScreen && event !== 'screen-blocked') return;
+	// Spinners, busy titles and navigation can continue behind a question.
+	if (session.questionKeys && event !== 'screen-blocked' && event !== 'hook-stop') return;
 	if (event === 'screen-ready' && session.agentActivity === 'working') return;
 	if (session.capabilities?.hooks && event === 'screen-working') return;
 	if (composer && (session.blockedByHookAt === undefined || session.lastInputAt === undefined
@@ -77,7 +79,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	// The prompt can be visible before the relay process starts. Consume
 	// that observation once, so an answer cannot mask the next prompt.
 	if ((event === 'osc-blocked' || event === 'screen-blocked') && !session.startupScreen
-		&& session.capabilities?.hooks && session.blockedByHookAt === undefined) {
+		&& !session.questionKeys && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
 		session.pendingPrompt ??= at;
 	} else if (event === 'osc-working' && agents[session.agentKind].visiblePrompt) {
 		retireVisiblePrompt(session);
@@ -102,6 +104,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	}
 	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
 		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;
+	if (event === 'hook-stop') session.questionKeys = undefined;
 	session.blockedByHookAt = event === 'hook-blocked' ? at : undefined;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {
 		session.runtime?.title(session, event === 'osc-working');

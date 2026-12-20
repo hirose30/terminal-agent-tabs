@@ -391,8 +391,8 @@ it('lists profiles without flags', async () => {
 describe('handleRead', () => {
 	it('returns the screen text and activity', () => {
 		const api = fakeApi([info({ agentActivity: 'blocked' })]);
-		expect(parse(handleRead(ctxOver(api), { id: 'child', lines: '50' }))).toEqual({
-			ok: true, sessionId: 'child', agentActivity: 'blocked', text: 'screen text',
+		expect(parse(handleRead({ ...ctxOver(api), actionNeededCount: () => 3 }, { id: 'child', lines: '50' }))).toEqual({
+			ok: true, sessionId: 'child', agentActivity: 'blocked', text: 'screen text', actionNeededCount: 3,
 		});
 		expect(api.mocks.readScreen).toHaveBeenCalledWith('child', { lines: 50 });
 	});

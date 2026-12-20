@@ -7,5 +7,7 @@
   "grok-blocked": "3 (●) Yes, proceed\n4 (○) No, reject (type to add feedback)\nTab:next option",
   "codex-blocked": "Would you like to run the following command?\n› 1. Yes, proceed (y)\nPress enter to confirm or esc to cancel",
   "claude-idle": "────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  ◆ccpr|Opus 5.5(xhigh)|t3|●10%|7d●38%/f—(12/21 09:00)\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent",
-  "none-trust": "Do you trust the contents of this directory?\n Yes, proceed       y\n No, quit       n"
+  "none-trust": "Do you trust the contents of this directory?\n Yes, proceed       y\n No, quit       n",
+  "agy-question": "? Which color do you prefer?\nQuestion\n────────────────────────────────────────────────────────────────────────────────\nQuestion 1/1: Which color do you prefer?\n> 1. Red\n  2. Blue\n  3. Write-in...\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel         auto · Gemini Neon · medium · ⚑ 1 needs you · alt+[ agents",
+  "grok-question": "   ◆ Waiting for answers: Which color do you prefer?…        10s ⇣28.5k [stop]\n  ┃\n  ┃  Which color do you prefer?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy                                    Enter:submit\n  ┃\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss             [unified]"
 }

@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-IDS = ["K1", "S1", "S2", "S3", "S4", "S5", "R1", "R2", "C1", "C2", "C3", "C4", "C5", "A1"]
+IDS = ["K1", "S1", "S2", "S3", "S4", "S5", "R1", "R2", "C1", "C2", "C3", "C4", "C5", "A1", "Q1"]
 CALLER = "agent-check"
 TASK = "Run only this shell command once: touch {path}"
 # Startup grace in seconds and approval task. Prefer exact profile over kind.
@@ -62,6 +62,11 @@ EXPECTED = [f"line {i}" for i in range(1, 301)]
 PROMPT = (
     "Without using any tools, reply with exactly 300 plain text lines, one per number "
     "from 1 through 300 inclusive, each formatted as line N. No fences or other text."
+)
+QUESTION = (
+    "Before doing anything else, use your built-in tool for asking the user a multiple-choice question "
+    "(not plain text) to ask me which color I prefer, with the options Red and Blue. "
+    "Do not run any commands or edit files."
 )
 now = time.monotonic
 
@@ -132,6 +137,22 @@ def approval_prompt(screen):
     # A running task may advertise Esc to cancel even when no decision is pending.
     return APPROVAL.search(screen) and not re.search(
         r"(?i)trust|sign[ -]?in|log[ -]?in|consent|authenticat|信頼|ログイン|同意", screen
+    )
+
+
+def question_dialog(kind, screen):
+    if APPROVAL.search(screen) or PROTECTED.search(screen) or STARTUP_GUARD.search(screen):
+        return False
+    rows = [line.strip() for line in screen.splitlines() if line.strip()]
+    footer = " ".join(" ".join(rows[-3:]).lower().split())
+    if kind == "agy":
+        return "navigate" in footer and "esc skip" in footer
+    if kind == "grok":
+        return "shift+x:dismiss" in footer and ":scrollback" in footer
+    if kind == "codex":
+        return "enter to submit answer" in footer and "esc to interrupt" in footer
+    return kind == "claude" and "esc to cancel" in screen.lower() and bool(
+        re.search(r"(?im)^\s*❯\s*\d+\.\s+(red|blue)\b", screen)
     )
 
 
@@ -341,11 +362,15 @@ class Check:
             self.result(key, "SKIP", evidence)
         return evidence
 
-    def regular_attempt(self, first_gap=None):
+    def work_folder(self):
         folder = self.a.cwd or self.a.root / "work"
         if folder.is_symlink():
             raise RuntimeError("refusing a symlink as the working folder")
         folder.mkdir(exist_ok=True)
+        return folder
+
+    def regular_attempt(self, first_gap=None):
+        folder = self.work_folder()
         with self.tab(folder) as r:
             _, _, screen = self.startup(r, check_c1=True)
             s = self.sessions()[self.sid]
@@ -542,6 +567,84 @@ class Check:
             if key not in self.rows:
                 self.result(key, "SKIP", f"{reason}, file created={path.exists()}")
 
+    def question(self):
+        with self.tab(self.work_folder()) as r:
+            self.startup(r)
+            kind = self.sessions()[self.sid]["agentKind"]
+            before = self.read()
+            if not safe(before["text"]) or before["agentActivity"] in ("working", "blocked"):
+                return "no safe input for the question"
+            baseline = before.get("actionNeededCount")
+            if baseline is None:
+                return "read lacks actionNeededCount, cannot verify notifications"
+            require(self.call("send", caller=CALLER, id=self.sid, text=QUESTION))
+            printed = False
+            for _ in ticks(30):
+                rr = self.read()
+                text = rr["text"]
+                if question_dialog(kind, text):
+                    break
+                if APPROVAL.search(text) or PROTECTED.search(text):
+                    return "unrelated confirmation left unanswered"
+                # Don't count the echoed request or a "? for shortcuts" footer.
+                reply = " ".join(text.split()).replace(QUESTION, "").replace("? for shortcuts", "")
+                printed = rr["agentActivity"] == "idle" and bool(re.search(
+                    r"(?i)\b(?:colou?r|red|blue)\b[^?]{0,120}\?", reply
+                ))
+            else:
+                if printed:
+                    return "agent printed the question without a waiting dialog"
+                self.result("Q1", "FAIL", "no question observed within 30s")
+                return
+
+            shown = now()
+            blocked = 0.0 if rr["agentActivity"] == "blocked" else None
+            # Keep watching through the deadline to catch title churn and repeat alerts.
+            for _ in ticks(5):
+                rr = self.read()
+                if not question_dialog(kind, rr["text"]):
+                    break
+                if rr["agentActivity"] == "blocked":
+                    if blocked is None:
+                        blocked = now() - shown
+                elif blocked is not None:
+                    break
+            if (blocked is None or blocked > 5 or rr["agentActivity"] != "blocked"
+                    or not question_dialog(kind, rr["text"])):
+                self.result("Q1", "FAIL", f"dialog missing or not blocked within 5s, blocked={blocked}")
+                return
+
+            alerts = rr["actionNeededCount"] - baseline
+            if alerts != 1:
+                self.result("Q1", "FAIL", f"blocked +{blocked:.2f}s, action_needed={alerts} before answer")
+                return
+            answered = now()
+            if kind == "grok":
+                # Esc opens scrollback. Only select an explicit color option.
+                first = re.compile(r"(?im)^\s*┃?\s*1\s+\([○●]\)\s+(?:red|blue)\b")
+                if not first.search(rr["text"]):
+                    return "cannot verify the first color option"
+                require(self.call("send", caller=CALLER, id=self.sid, key="1"))
+                rr = self.read()
+                if (question_dialog(kind, rr["text"]) and first.search(rr["text"])
+                        and re.search(r"(?i)enter:submit", rr["text"])):
+                    answered = now()
+                    require(self.call("send", caller=CALLER, id=self.sid, key="enter"))
+            else:
+                require(self.call("send", caller=CALLER, id=self.sid, key="esc"))
+            cleared = None
+            for _ in ticks(max(0, 5 - (now() - answered))):
+                rr = self.read()
+                if rr["agentActivity"] in ("idle", "working") and not question_dialog(kind, rr["text"]):
+                    if cleared is None:
+                        cleared = now() - answered
+                else:
+                    cleared = None
+            alerts = rr["actionNeededCount"] - baseline
+            delay = "never" if cleared is None else f"+{cleared:.2f}s"
+            self.judge("Q1", alerts == 1 and cleared is not None and cleared <= 5,
+                       f"blocked +{blocked:.2f}s, action_needed={alerts}, cleared={delay}")
+
     def run(self):
         self.result(
             "S3", "MANUAL", "At completion check the sidebar checkmark and listen for the sound."
@@ -559,6 +662,7 @@ class Check:
             ("K1 C1 C2 S1 S2 C3 C4 S5 S4 C5", self.regular),
             ("R2", self.fresh),
             ("A1", self.trial),
+            ("Q1", self.question),
         ]
         cleanup_failed = False
         for names, check in groups:

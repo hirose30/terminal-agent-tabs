@@ -13,7 +13,7 @@ import { matchRule, regions } from './agents/rules';
 
 export type OutputEvent =
 	| { kind: 'screen'; screen: 'idle' | 'working' | 'interrupted' }
-	| { kind: 'action_needed'; message: string; agentActivity?: 'blocked' }
+	| { kind: 'action_needed'; message: string; agentActivity?: 'blocked'; questionKeys?: readonly string[] }
 	| { kind: 'activity_update'; agentActivity: 'unblocked' }
 	| { kind: 'task_complete'; message: string }
 	| { kind: 'status_update'; message: string };
@@ -52,7 +52,7 @@ export class OutputMonitor {
 		lastLine: string;
 		lastLines: string[];
 		hooks: boolean;
-		blocked: boolean;
+		blocked: boolean | 'question';
 		sampledPrompt?: boolean;
 		idleComposer?: RegExp;
 		onPrompt?: OutputFeedContext['onPrompt'];
@@ -154,7 +154,8 @@ export class OutputMonitor {
 	/** A second approval can replace the first between two samples. */
 	answerPrompt(sessionId: string, data: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
-		if (!buf || (!buf.blocked && !buf.sampledPrompt)) return;
+		// Selecting or editing an answer can leave the same dialog visible.
+		if (!buf || buf.blocked === 'question' || (!buf.blocked && !buf.sampledPrompt)) return;
 		if (data !== '\r' && data !== '\x1b' && data !== '\x03') {
 			if (!/^\d$/.test(data)) return;
 			// A prior menu can remain visible above the current field.
@@ -203,7 +204,8 @@ export class OutputMonitor {
 			buf.sampledPrompt = blocked;
 			return;
 		}
-		if (buf.blocked && !blocked && outcome?.type !== 'screen') {
+		const question = outcome?.type === 'screen' && outcome.questionKeys;
+		if (buf.blocked === 'question' ? !question : buf.blocked && !blocked && outcome?.type !== 'screen') {
 			if (!this.emit(sessionId, { kind: 'activity_update', agentActivity: 'unblocked' })) return;
 			buf.blocked = false;
 		}
@@ -217,13 +219,14 @@ export class OutputMonitor {
 				const pattern = outcome.message;
 				const message = typeof pattern === 'string' ? pattern
 					: pattern && (input.lines.match(pattern)?.[0] ?? input.flat.match(pattern)?.[0]);
-				accepted = this.emit(sessionId, { kind: 'action_needed', message: message ?? '', agentActivity: 'blocked' });
+				accepted = this.emit(sessionId, { kind: 'action_needed', message: message ?? '', agentActivity: 'blocked',
+					...(question && { questionKeys: question }) });
 			} else {
 				accepted = this.emit(sessionId, { kind: 'screen', screen: outcome.interrupt ? 'interrupted' : outcome.state });
 			}
 		}
 		buf.lastNotifiedPattern = accepted ? key : '';
-		if (accepted) buf.blocked = blocked;
+		if (accepted) buf.blocked = question ? 'question' : blocked;
 	}
 
 	private emit(sessionId: string, event: OutputEvent): boolean {

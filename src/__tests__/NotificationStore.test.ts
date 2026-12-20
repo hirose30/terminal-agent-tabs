@@ -127,3 +127,12 @@ describe('NotificationStore', () => {
 		});
 	});
 });
+
+it('counts each action once independently of dismissal and completion', () => {
+	const onAction = vi.fn();
+	const store = new NotificationStore(onAction);
+	store.addNotification('a', 'action_needed', 'Title', 'Body', 'terminal');
+	store.dismissAllForSession('a');
+	store.addNotification('b', 'task_complete', 'Title', 'Body', 'terminal');
+	expect(onAction).toHaveBeenCalledExactlyOnceWith('a');
+});

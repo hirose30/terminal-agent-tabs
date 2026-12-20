@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs';
 import { toPublicSessionInfo } from '../PublicApi';
 import { OutputMonitor } from '../OutputMonitor';
 import type { CodexRuntime } from '../agents/CodexRuntime';
@@ -994,4 +995,91 @@ it('holds the Codex resume picker through idle and spinner titles until dismisse
 	manager.checkStartupScreen('tab', '› Ask Codex to do anything');
 	vi.advanceTimersByTime(1000);
 	expect(toPublicSessionInfo(session).agentReadyAt).not.toBeNull();
+});
+
+const dialogs = JSON.parse(readFileSync(new URL('./fixtures/agent-screens.json', import.meta.url), 'utf8')) as Record<string, string>;
+for (const kind of ['agy', 'grok'] as const) {
+	for (const hooks of [true, false]) {
+		it.each([true, false])(kind + ' holds one question through titles with hooks ' + hooks + ', footer only %s', footer => {
+			const { manager, session } = tab(kind, hooks);
+			const monitor = manager['plugin'].outputMonitor;
+			const alerts: string[] = [];
+			monitor.onEvent((id, event) => {
+				if (!manager.acceptOutput(id, event)) return false;
+				if (event.kind === 'action_needed') alerts.push(event.message);
+			});
+			const draw = (text: string) => {
+				manager.checkStartupScreen('tab', text);
+				monitor.feed('tab', text, { profile: kind, hooks, getVisibleText: () => text });
+				monitor.sample('tab', text);
+				vi.advanceTimersByTime(250);
+			};
+			const full = dialogs[kind + '-question'];
+			const question = footer ? full.split('\n').slice(-2).join('\n') : full;
+			draw(question);
+			expect(session.agentActivity).toBe('blocked');
+			for (const key of ['\x1b[B', '\t', '\x1b[I', ...(kind === 'grok' ? ['\x1b'] : [])]) {
+				if (key === '\x1b') manager.updateSessionActivity('tab', 'user-input');
+				manager.writeToSession('tab', key);
+				manager.updateSessionActivity('tab', 'osc-working');
+				expect(session.agentActivity).toBe('blocked');
+				manager.updateSessionActivity('tab', 'osc-clear-idle');
+				expect(session.agentActivity).toBe('blocked');
+				draw('');
+				draw(question);
+				expect(session.agentActivity).toBe('blocked');
+			}
+			if (kind === 'grok') {
+				manager.writeToSession('tab', '1');
+				draw(question.replace('(○)', '(●)'));
+				expect(session.agentActivity).toBe('blocked');
+			}
+			manager.updateSessionActivity('tab', 'user-input');
+			manager.writeToSession('tab', kind === 'agy' ? '\x1b' : '\r');
+			draw(question);
+			manager.updateSessionActivity('tab', 'osc-working');
+			draw(dialogs[kind + '-working']);
+			expect(session.agentActivity).toBe('working');
+			expect(alerts).toEqual(['Question asked']);
+			monitor.destroy();
+		});
+	}
+}
+
+it('emits one action for an active Claude question and none for an already answered hook', () => {
+	const { manager, session, notify, notifyTerminal } = tab();
+	const question = (tat_logged_at: number) => manager.applyHook('tab', parseHookLine(JSON.stringify({
+		hook: 'pre-tool-use', tool_name: 'AskUserQuestion', tat_session_id: 'tab', tat_logged_at }))!, notify);
+	manager.writeToSession('tab', '1');
+	question(900);
+	expect(notifyTerminal).not.toHaveBeenCalled();
+	vi.setSystemTime(1200);
+	question(1100);
+	question(1100);
+	expect(session.agentActivity).toBe('blocked');
+	expect(notifyTerminal).toHaveBeenCalledExactlyOnceWith('tab', 'action_needed', 'Question asked');
+	expect(notify).not.toHaveBeenCalled();
+});
+
+it('does not latch a stale agy question answered before the hooks-off sample', () => {
+	const { manager, session } = tab('agy', false);
+	const monitor = manager['plugin'].outputMonitor;
+	const alerts = vi.fn();
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		if (event.kind === 'action_needed') alerts();
+	});
+	const draw = (text: string) => {
+		manager.checkStartupScreen('tab', text);
+		monitor.feed('tab', text, { profile: 'agy', hooks: false, getVisibleText: () => text });
+	};
+	draw(dialogs['agy-question']);
+	vi.advanceTimersByTime(50);
+	manager.writeToSession('tab', '\x1b');
+	vi.advanceTimersByTime(200);
+	draw(dialogs['agy-working']);
+	vi.advanceTimersByTime(250);
+	expect(session.agentActivity).toBe('working');
+	expect(alerts).not.toHaveBeenCalled();
+	monitor.destroy();
 });

@@ -63,6 +63,7 @@ export interface CliContext {
 	api: TerminalAgentTabsApi;
 	settlement: (id: string) => TurnSettlement | undefined;
 	agentSignalChangedAt: (id: string) => number | undefined;
+	actionNeededCount?: (id: string) => number;
 	capabilities?: (id: string) => import('./agents/hooks').Capabilities | undefined;
 	replySource: (id: string) => ReplyMode;
 	now: () => number;
@@ -311,7 +312,7 @@ export function handleRead(ctx: CliContext, params: CliData): string {
 	const text = ctx.api.readScreen(id, lines === undefined ? undefined : { lines });
 	if (text === null) return cliError('not_found', 'no open tab with that id (see terminal-agent-tabs:list)');
 	const session = findSession(ctx.api, id);
-	return cliOk({ sessionId: id, agentActivity: session?.agentActivity ?? null, text });
+	return cliOk({ sessionId: id, agentActivity: session?.agentActivity ?? null, text, actionNeededCount: ctx.actionNeededCount?.(id) });
 }
 
 function sinceFlag(params: CliData): number | undefined {

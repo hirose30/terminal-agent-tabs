@@ -244,3 +244,14 @@ it('skips pre-launch and unstamped rows on the first rewind only', async () => {
 		rmSync(dir, { recursive: true });
 	}
 });
+
+it('matches question controls at the bottom and ignores stale or non-question hints', () => {
+	for (const kind of ['agy', 'grok'] as const) {
+		const rules = agents[kind].screens;
+		const question = screens[kind + '-question'];
+		expect(matchRule(rules, regions(screens[kind + '-working'] + '\n' + question))?.id).toBe('question');
+		expect(matchRule(rules, regions(question + '\n' + screens[kind + '-idle']))?.id).not.toBe('question');
+	}
+	expect(matchRule(agents.grok.screens, regions('Esc:unselect │ Tab:scrollback │ Shift+x:dismiss'))?.id).toBe('question');
+	expect(matchRule(agents.agy.screens, regions('↑/↓ Navigate · enter Select · tab Complete'))).toBeUndefined();
+});
