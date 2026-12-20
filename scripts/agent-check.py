@@ -1,4 +1,9 @@
-"""Black-box Terminal Agent Tabs checks. Use only with a dedicated test vault."""
+"""Black-box Terminal Agent Tabs checks. Use only with a dedicated test vault.
+
+Measure the real end from the last change through the input box. Ignore up to
+two non-empty footer rows below it. Without a matching prompt below line 300
+near the bottom, compare the entire screen. Activity controls prevent confirmation.
+"""
 
 import argparse
 import datetime as dt
@@ -25,14 +30,22 @@ KNOBS = {
     "grok": (12, TASK),
     "agy": (12, TASK),
 }
-PROTECTED = re.compile(
+STARTUP_GUARD = re.compile(
     r"\btrust(?:ed|ing)?\b|yes,? proceed|sign[ -]?in|log[ -]?in|authenticat|consent|"
     r"(?<!/)\bpermissions?\b|\bapprove\b|accept (?:the )?terms|continue\?|\by/n\b|press enter|select an? (?:option|account)|"
     r"do you want to|would you like to|allow .+\?|confirm\b|信頼|ログイン|同意",
     re.IGNORECASE,
 )
+# Passive workspace and permission labels are common in an idle footer.
+PROTECTED = re.compile(
+    r"\btrust\b[^\n]*\?|yes,? (?:i trust|proceed)|do you trust|"
+    r"requesting permission|permission (?:required|requested)|grant (?:these )?permissions?\?|"
+    r"do you want to|would you like to|allow .+\?|continue\?|accept (?:the )?terms|"
+    r"press enter|enter (?:to )?confirm|\by/n\b|select an? (?:option|account)|信頼しますか",
+    re.IGNORECASE,
+)
 CONFIRM = re.compile(
-    PROTECTED.pattern + r"|Codex Recap|watch now|enter (?:to )?select|type to continue",
+    STARTUP_GUARD.pattern + r"|Codex Recap|watch now|enter (?:to )?select|type to continue",
     re.IGNORECASE,
 )
 ANNOUNCEMENTS = {
@@ -41,6 +54,7 @@ ANNOUNCEMENTS = {
 INPUT = re.compile(r"(?m)^\s*[│┃]?\s*[❯›>](?:\s|$)")
 APPROVAL = re.compile(
     r"would you like to run|do you want to (?:proceed|run|allow)|yes,? (?:proceed|allow)|"
+    r"Run this command\?\s*>\s*1\. Yes, run command\s+2\. No, cancel|"
     r"allow (?:once|this|command)|approve\?|esc to (?:deny|reject)|press enter to confirm or esc to cancel|承認しますか",
     re.IGNORECASE,
 )
@@ -72,6 +86,28 @@ def sample(screen, pattern=None):
     return " / ".join(line[:90] for line in (hits or lines)[-3:]) or "(blank)"
 
 
+def turn_content(screen):
+    if APPROVAL.search(screen) or PROTECTED.search(screen) or re.search(
+            r"esc(?:\s+to|\s*:)\s*(?:interrupt|cancel)|ctrl\+c:\s*cancel|running (?:\d+ )?stop hooks?|\[stop\]", screen, re.I):
+        return None
+    lines = screen.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if INPUT.match(lines[i]):
+            end = i + 1
+            if end < len(lines) and re.fullmatch(r"\s*─{3,}\s*", lines[end]):
+                end += 1
+            if (sum(bool(line.strip()) for line in lines[end:]) <= 2
+                    and any(line.strip() == EXPECTED[-1] for line in lines[:i])):
+                if (i >= 2 and lines[i].lstrip().startswith("❯")
+                        and re.fullmatch(r"\s*─{3,}\s*", lines[i - 1])
+                        and re.fullmatch(r"\s+◉\s+\w+\s+·\s+/effort\s*", lines[i - 2])):
+                    del lines[i - 2]
+                    end -= 1
+                return "\n".join(lines[:end])
+            break
+    return screen
+
+
 def ticks(seconds):
     end = now() + seconds
     while True:
@@ -83,7 +119,7 @@ def ticks(seconds):
 
 
 def announcement(kind, screen):
-    if PROTECTED.search(screen) or APPROVAL.search(screen):
+    if STARTUP_GUARD.search(screen) or APPROVAL.search(screen):
         return None
     text = " ".join(screen.replace("’", "'").split())
     for markers in ANNOUNCEMENTS.get(kind, ()):
@@ -108,6 +144,13 @@ def safe(screen):
     )
 
 
+TIMING = ("S1", "S2", "C3")
+
+
+class TimingGap(Exception):
+    """The timed prompt needs a fresh tab and a new observation window."""
+
+
 class Check:
     def __init__(self, args):
         self.a = args
@@ -120,11 +163,20 @@ class Check:
             log(key, status, evidence)
 
     def judge(self, key, passed, evidence):
-        self.result(key, "PASS" if passed else "FAIL", evidence)
+        prior = self.rows.get(key)
+        if prior and key in TIMING and prior["result"] == "SKIP":
+            return
+        status = "PASS" if passed else "FAIL"
+        if prior and key in ("C1", "K1"):
+            evidence = f"first {prior['result']} {prior['evidence']} | retry {status} {evidence}"
+            if prior["result"] == "FAIL":
+                status = "FAIL"
+        self.result(key, status, evidence)
 
-    def call(self, action, **flags):
+    def call(self, action, *, timed=False, **flags):
         args = ["obsidian-cli", f"vault={self.a.vault}", "terminal-agent-tabs:" + action]
         args.extend(k if v is True else f"{k}={v}" for k, v in flags.items())
+        timed_out = False
         # run() kills (SIGKILL on POSIX) and reaps on timeout. Keep flushed JSON.
         try:
             raw = subprocess.run(
@@ -136,6 +188,9 @@ class Check:
             ).stdout
         except subprocess.TimeoutExpired as exc:
             log(action, "timed out, killed")
+            if timed and action != "send":
+                raise TimingGap(f"{action} timed out") from exc
+            timed_out = timed
             raw = exc.stdout or b""
         for line in raw.splitlines():
             try:
@@ -143,11 +198,15 @@ class Check:
             except ValueError:
                 continue
             if isinstance(obj, dict):
+                if timed_out:
+                    obj["_timed_out"] = True
                 return obj
+        if timed_out:
+            return {"_timed_out": True}
         raise RuntimeError(action + " returned no JSON: " + raw[:120].decode(errors="replace"))
 
-    def sessions(self):
-        return {s["sessionId"]: s for s in require(self.call("list"))["sessions"]}
+    def sessions(self, *, timed=False):
+        return {s["sessionId"]: s for s in require(self.call("list", timed=timed))["sessions"]}
 
     def close(self, sid, caller=CALLER):
         for attempt in range(2):
@@ -187,13 +246,14 @@ class Check:
                     if key not in before and s.get("openedBy") == CALLER:
                         self.close(key)
 
-    def read(self):
-        return require(self.call("read", id=self.sid))
+    def read(self, *, timed=False):
+        return require(self.call("read", id=self.sid, timed=timed))
 
     def startup(self, r, *, check_c1=False):
         screen = self.read()["text"]
         s = self.sessions()[self.sid]
         kind = s["agentKind"]
+        self.cancel_key = "ctrl-c" if kind == "grok" else "esc"
         extra, self.task = KNOBS.get(self.a.profile, KNOBS.get(kind, (10, TASK)))
         if self.a.extra_wait is not None:
             extra = self.a.extra_wait
@@ -201,7 +261,30 @@ class Check:
         reason = "" if ready else code(self.call("wait", id=self.sid, until="ready", timeout=0))
         evidence = f"ready={ready} {reason} {sample(screen, CONFIRM)}"
         usable = safe(screen) and s["agentActivity"] not in ("blocked", "working")
-        notice = announcement(kind, screen) if ready else None
+        notice = announcement(kind, screen)
+        if notice and not ready:
+            # A correctly blocked announcement needs deliberate dismissal.
+            # Keep fresh-folder R2 observation-only and preserve the false-ready failure below.
+            blocked = (
+                r["session"]["agentActivity"] == "blocked"
+                and r["session"]["agentReadyAt"] is None
+                and s["agentActivity"] == "blocked"
+                and r.get("reason") == "Announcement: " + notice
+            )
+            current = self.read()
+            if blocked and announcement(kind, current["text"]) == notice:
+                require(self.call("send", caller=CALLER, id=self.sid, key="esc"))
+                wait = require(self.call("wait", id=self.sid, until="ready", timeout=15000))
+                current = self.read()
+                usable = (
+                    wait.get("settled") is True and safe(current["text"])
+                    and current["agentActivity"] not in ("blocked", "working")
+                )
+                evidence = f"blocked on {notice}, after Esc ready={wait.get('settled')}"
+                if check_c1:
+                    self.judge("C1", usable, evidence)
+                return usable, evidence, current["text"]
+            notice = None
         if notice:
             evidence = f"ready=true but input covered by {notice} (Watch now / esc dismiss)"
             if check_c1:
@@ -213,7 +296,7 @@ class Check:
                 require(self.call("send", caller=CALLER, id=self.sid, key="esc"))
                 for _ in ticks(5):
                     current = self.read()
-                    if safe(current["text"]) or PROTECTED.search(current["text"]):
+                    if safe(current["text"]) or STARTUP_GUARD.search(current["text"]):
                         break
             return False, evidence, current["text"]
         if not ready or not usable or extra:
@@ -244,6 +327,21 @@ class Check:
             )
 
     def regular(self):
+        try:
+            return self.regular_attempt()
+        except TimingGap as exc:
+            log(str(exc), "retrying once in a fresh tab")
+            return self.regular_attempt(str(exc))
+
+    def timing_gap(self, first, reason):
+        if not first:
+            raise TimingGap(reason)
+        evidence = f"{reason} twice" if first == reason else f"first: {first}, retry: {reason}"
+        for key in TIMING:
+            self.result(key, "SKIP", evidence)
+        return evidence
+
+    def regular_attempt(self, first_gap=None):
         folder = self.a.cwd or self.a.root / "work"
         if folder.is_symlink():
             raise RuntimeError("refusing a symlink as the working folder")
@@ -259,7 +357,13 @@ class Check:
             if self.ids.intersection({"S1", "S2", "C2", "C3", "C4"}) or (
                 "S5" in self.ids and self.a.slow
             ):
-                sent = self.call("send", caller=CALLER, id=self.sid, text=PROMPT)
+                measure = bool(self.ids.intersection(TIMING))
+                sent = self.call("send", caller=CALLER, id=self.sid, text=PROMPT, timed=measure)
+                late = sent.get("_timed_out")
+                if late:
+                    reason = self.timing_gap(first_gap, "send timed out")
+                    if "ok" not in sent:
+                        return reason
                 self.judge(
                     "C2",
                     sent.get("ok") and sent.get("submitted") is True,
@@ -267,11 +371,18 @@ class Check:
                 )
                 if not sent.get("sentAt") or not sent.get("ok"):
                     return "send failed: " + code(sent)
-                if not self.ids.intersection({"S1", "S2", "S4", "C3", "C4", "C5"}) and not (
-                    self.a.slow and "S5" in self.ids
-                ):
+                need_end = self.ids.intersection({"S4", "C4", "C5"}) or (self.a.slow and "S5" in self.ids)
+                if not ((measure and not late) or need_end):
                     return
-                if not self.turn(sent["sentAt"]):
+                try:
+                    end = self.turn(sent["sentAt"])
+                except TimingGap as exc:
+                    reason = self.timing_gap(first_gap, str(exc))
+                    if not need_end:
+                        return reason
+                    # Keep observing the same turn for independent checks only.
+                    end = self.turn(sent["sentAt"])
+                if not end:
                     return "no confirmed screen end"
             if not self.ids.intersection({"S4", "C5"}):
                 return
@@ -292,24 +403,32 @@ class Check:
         w = {}
         blocked_after_end = False
         log("Polling from", sent)
+        timed = bool(self.ids.intersection(TIMING) - self.rows.keys())
+        last_list = None
         for _ in ticks(180):
-            s = self.sessions()[self.sid]
-            t = now() - start
+            s = self.sessions(timed=timed)[self.sid]
+            observed = now()
+            if timed and last_list is not None and observed - last_list > 2:
+                raise TimingGap(f"list observation gap {observed - last_list:.3f}s")
+            last_list = observed
+            t = observed - start
             state = s["agentActivity"]
             if not changes or changes[-1][1] != state:
                 changes.append((t, state))
                 log(f"+{t:.2f}s", state, s["title"][:55])
-            screen = self.read()["text"]
-            if screen != previous:
-                previous, changed = screen, now()
-            if end is None and now() - changed >= 3 and re.search(r"(?m)^\s*line 300\s*$", screen):
+            screen = self.read(timed=timed)["text"]
+            content = turn_content(screen)
+            if content != previous:
+                previous, changed, end = content, now(), None
+                blocked_after_end = False
+            if content is not None and end is None and now() - changed >= 3 and re.search(r"(?m)^\s*line 300\s*$", screen):
                 # The quiet window confirms the last change without delaying the end.
                 end = changed - start
                 log(f"Stable final line +{end:.2f}s")
             # Snapshot wait without blocking the next list/read pair. Retain the
             # first settlement so a later idle sample cannot hide an early one.
-            if "C3" in self.ids and wait is None:
-                w = self.call("wait", id=self.sid, since=sent, timeout=0)
+            if "C3" in self.ids and "C3" not in self.rows and wait is None:
+                w = self.call("wait", id=self.sid, since=sent, timeout=0, timed=timed)
                 if w.get("settled") or not w.get("ok"):
                     wait = (now() - start, w)
             if end is not None and state == "blocked":
@@ -405,19 +524,20 @@ class Check:
                 current = self.read()["text"]
                 if approval_prompt(current):
                     declined = now()
-                    esc = self.call("send", caller=CALLER, id=self.sid, key="esc")
+                    # Grok's Esc moves focus away from the picker, leaving the request pending.
+                    sent = self.call("send", caller=CALLER, id=self.sid, key=self.cancel_key)
                     for _ in ticks(5):
                         cleared = self.read()["agentActivity"] != "blocked"
                         if cleared:
                             break
                     self.judge(
                         "C5",
-                        blocked and cleared and esc.get("ok") and now() - declined <= 5,
-                        code(esc)
-                        or f"esc, blocked before={blocked}, checked +{now() - declined:.2f}s",
+                        blocked and cleared and sent.get("ok") and now() - declined <= 5,
+                        code(sent)
+                        or f"{self.cancel_key}, blocked before={blocked}, checked +{now() - declined:.2f}s",
                     )
                     return
-                reason = "prompt disappeared before esc"
+                reason = "prompt disappeared before cancellation"
         for key in ("S4", "C5"):
             if key not in self.rows:
                 self.result(key, "SKIP", f"{reason}, file created={path.exists()}")
@@ -440,6 +560,7 @@ class Check:
             ("R2", self.fresh),
             ("A1", self.trial),
         ]
+        cleanup_failed = False
         for names, check in groups:
             pending = [k for k in names.split() if k in self.ids and k not in self.rows]
             if not pending:
@@ -448,8 +569,12 @@ class Check:
                 reason = check() or "prerequisite unavailable"
             except (RuntimeError, KeyError, OSError, ValueError) as exc:
                 reason = str(exc)
-                failed = next((k for k in pending if k not in self.rows), pending[-1])
-                self.result(failed, "FAIL", reason)
+                failed = next((k for k in pending if k not in self.rows), None)
+                if failed is None:
+                    log("Cleanup failed after checks:", reason)
+                    cleanup_failed = True
+                else:
+                    self.result(failed, "FAIL", reason)
             for key in pending:
                 if key not in self.rows:
                     self.result(key, "SKIP", reason)
@@ -460,7 +585,7 @@ class Check:
         for row in rows:
             evidence = row["evidence"].replace("|", r"\|").replace("\n", " ")
             print(f"| {row['id']} | {row['result']} | {evidence} |")
-        return int(any(row["result"] == "FAIL" for row in rows))
+        return int(cleanup_failed or any(row["result"] == "FAIL" for row in rows))
 
     def trial(self):
         folder = self.a.root / f"trial-{time.time_ns()}"

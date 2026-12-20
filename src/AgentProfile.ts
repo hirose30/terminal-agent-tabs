@@ -1,75 +1,54 @@
 import * as path from 'path';
 import type { CliProfile, ResumeStrategy } from './types';
+import { agents, definitions } from './agents';
 
-export type ResolvedAgentKind = 'claude' | 'codex' | 'none';
+export type ResolvedAgentKind = keyof typeof agents;
 
 function executableName(profile: CliProfile): string {
 	return path.win32.basename(profile.executablePath).toLowerCase().replace(/\.exe$/, '');
 }
 
-/** Explicit kind wins; automatic detection unifies the legacy CLI checks. */
+/** Check every legacy exact name and ID before considering wrappers. */
 export function resolveAgentKind(profile: CliProfile): ResolvedAgentKind {
 	if (profile.agentKind && profile.agentKind !== 'auto') return profile.agentKind;
 	const exe = profile.executablePath.toLowerCase().replace(/\\/g, '/');
-	if (exe === 'claude' || exe.endsWith('/claude') || profile.id === 'claude') return 'claude';
-	if (exe === 'codex' || exe === 'codex.exe' || exe.endsWith('/codex') || exe.endsWith('/codex.exe') || profile.id === 'codex') return 'codex';
-	// Check wrappers such as claude-priv and codex-priv after the legacy name and ID rules.
+	const exact = definitions.find(d => d.profileIds.includes(profile.id)
+		|| d.executables.some(name => exe === name || exe.endsWith('/' + name)));
+	if (exact) return exact.kind;
 	const name = executableName(profile);
-	if (name.startsWith('claude-')) return 'claude';
-	if (name.startsWith('codex-')) return 'codex';
-	return 'none';
+	return definitions.find(d => d.wrappers.some(prefix => name.startsWith(prefix)))?.kind ?? agents.none.kind;
+}
+
+export function supportsConfigDir(kind: ResolvedAgentKind): boolean {
+	return !!agents[kind].config;
 }
 
 export function shouldShowResumeWarning(profile: CliProfile): boolean {
-	return profile.supportsResume && !profile.resumeStrategy && resolveAgentKind(profile) === 'none';
+	return profile.supportsResume && !profile.resumeStrategy && resolveResumeStrategy(profile) === agents.none.resume;
 }
 
 export function shouldShowAgentNotice(profile: CliProfile, notifiedIds: ReadonlySet<string>): boolean {
-	return !notifiedIds.has(profile.id) && profile.agentKind !== 'none'
-		&& resolveAgentKind(profile) === 'none' && /claude|codex/.test(executableName(profile));
+	return !notifiedIds.has(profile.id) && profile.agentKind !== agents.none.kind
+		&& resolveAgentKind(profile) === agents.none.kind && definitions.some(d => d.notice?.test(executableName(profile)));
 }
 
 export function resolveResumeStrategy(profile: CliProfile): ResumeStrategy {
-	if (profile.resumeStrategy) return profile.resumeStrategy;
-	const kind = resolveAgentKind(profile);
-	return kind === 'claude' ? 'assign-id' : kind === 'codex' ? 'continue-latest' : 'none';
+	return profile.resumeStrategy ?? agents[resolveAgentKind(profile)].resume;
 }
 
-/** The caller supplies the transcript format, including legacy strategy overrides. */
-export function resolveConfigDir(profile: CliProfile, kind: 'claude' | 'codex', homeDir: string): string {
+export function resolveConfigDir(profile: CliProfile, kind: ResolvedAgentKind, homeDir: string): string {
 	const configured = profile.configDir?.trim();
-	if (!configured) return path.join(homeDir, kind === 'claude' ? '.claude' : '.codex');
+	if (!configured) return path.join(homeDir, agents[kind].config?.directory ?? '');
 	if (configured === '~') return homeDir;
 	if (configured.startsWith('~/') || configured.startsWith('~\\')) return path.join(homeDir, configured.slice(2));
 	return configured;
 }
 
-function claudeProjectsRoot(profile: CliProfile, homeDir: string): string {
-	return path.join(resolveConfigDir(profile, 'claude', homeDir), 'projects');
-}
-
-export function conversationSearchDir(profile: CliProfile, homeDir: string): string | undefined {
-	const strategy = resolveResumeStrategy(profile);
-	if (strategy === 'assign-id') return claudeProjectsRoot(profile, homeDir);
-	if (strategy === 'continue-latest') return codexSessionsRoot(profile, homeDir);
-	return undefined;
-}
-
-export function claudeTranscriptPath(profile: CliProfile, realCwd: string, sessionId: string, homeDir: string): string {
-	return path.join(claudeProjectsRoot(profile, homeDir), realCwd.replace(/[/.]/g, '-'), `${sessionId}.jsonl`);
-}
-
-export function codexSessionsRoot(profile: CliProfile, homeDir: string): string {
-	return path.join(resolveConfigDir(profile, 'codex', homeDir), 'sessions');
-}
-
-/** Override the launch account only for an explicit, absolute, non-default directory. */
 export function agentConfigEnv(profile: CliProfile, homeDir: string): Record<string, string> {
 	const kind = resolveAgentKind(profile);
-	if (kind === 'none' || !profile.configDir?.trim()) return {};
-	const configDir = resolveConfigDir(profile, kind, homeDir);
-	if (!path.isAbsolute(configDir)) return {};
-	const defaultDir = path.join(homeDir, kind === 'claude' ? '.claude' : '.codex');
-	if (path.resolve(configDir) === path.resolve(defaultDir)) return {};
-	return { [kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: configDir };
+	const config = agents[kind].config;
+	if (!config || !profile.configDir?.trim()) return {};
+	const dir = resolveConfigDir(profile, kind, homeDir);
+	if (!path.isAbsolute(dir) || path.resolve(dir) === path.resolve(homeDir, config.directory)) return {};
+	return { [config.env]: dir };
 }

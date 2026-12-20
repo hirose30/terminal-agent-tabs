@@ -1,3 +1,4 @@
+import type { StoredIds } from './agents/ids';
 import type { ResolvedAgentKind } from './AgentProfile';
 import type { ChildProcess } from 'child_process';
 import type { Writable } from 'stream';
@@ -35,9 +36,9 @@ export type SessionListDensity = 'compact' | 'normal';
  * - 'none': no automatic resume (plain shells / unknown CLIs).
  * Optional + inferred from the executable when unset, so existing profiles keep working.
  */
-export type ResumeStrategy = 'assign-id' | 'continue-latest' | 'none';
+export type ResumeStrategy = 'assign-id' | 'continue-latest' | 'none' | 'agy-conversation';
 
-export type AgentKind = 'auto' | 'claude' | 'codex' | 'none';
+export type AgentKind = 'auto' | ResolvedAgentKind;
 
 export interface CliProfile {
 	id: string;
@@ -61,14 +62,10 @@ export interface TabLaunchConfig {
  * restored tab, nothing is inferred: the session id, cwd and start mode are
  * exactly what the caller asked for (so e.g. Codex never resumes implicitly).
  */
-export interface ExplicitTabLaunch {
+export interface ExplicitTabLaunch extends StoredIds {
 	sessionId: string;
 	cwd: string;
 	startMode: StartMode;
-	/** Claude conversation id to resume (startMode 'continue', assign-id strategy). */
-	resumeKey?: string;
-	/** Codex session id to resume (startMode 'continue'); absent = latest in cwd. */
-	codexSessionId?: string;
 	/** Opened behind the active tab: don't take keyboard focus when the session starts. */
 	background?: boolean;
 }
@@ -89,25 +86,42 @@ export interface Session {
 	headerText: string;
 	status: SessionStatus;
 	agentKind: ResolvedAgentKind;
+	capabilities?: import('./agents/hooks').Capabilities;
+	settlement?: import('./TurnSettlement').TurnSettlement;
+	startupScreen?: string;
+	titleState?: AgentActivityState;
+	/** Latest evidence that can supersede a delayed hook, including continuous Claude spinners. */
+	observedAt?: number;
+	lastInputAt?: number;
+	lastSubmissionAt?: number;
+	blockedByHookAt?: number;
+	pendingPrompt?: number;
+	answeredPermission?: boolean;
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
 	/** Excludes local input and generated headers, which can also change activity. */
 	agentSignalChangedAtMs?: number;
-	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
+	/** When the agent last reported the end of a turn (Stop or rollout completion), even without a state change. */
 	lastTurnEndedAt?: Date | null;
+	conversation?: {
+		id?: string;
+		observedAt?: number;
+		firstStep?: number;
+		onCaptured: (id: string) => void;
+		reply?: Promise<import('./PublicApi').PublicReply | null>;
+	};
 	lastReply?: import('./PublicApi').PublicReply;
-	replyMode?: import('./LastReply').ReplyMode;
-	codexSessionsDir?: string;
-	codexRolloutPath?: string;
+	runtime?: import('./agents/definition').AgentRuntime;
+	transcriptRoot?: string;
+	transcriptPath?: string;
 	exitCode: number | null;
 	createdAt: Date;
 	cliId: string;
 	supportsResume: boolean;
 	/** Working directory the session was spawned in (Phase 1: persisted for cwd restore). */
 	launchCwd: string;
-	/** Tier1 (Codex) captured session id for this live session; persisted for `codex resume <id>`. */
-	codexSessionId?: string;
+	agentSessionId?: string;
 	/**
 	 * Tier1 (Claude) per-tab resume key. Under the assign-id strategy it is
 	 * passed as --session-id, so hook payloads report it back as session_id —
@@ -138,6 +152,7 @@ export interface ClaudeCodeTabsSettings {
 	enableOsc52ClipboardSync: boolean;
 	/** Inject OSC 7 cwd reporting into spawned zsh shells so restore tracks the live directory. */
 	enableShellCwdTracking: boolean;
+	installManagedHooks: boolean;
 	enableHookNotifications: boolean;
 	enableHookNotificationSound: boolean;
 	hookEventsFilePath: string;
@@ -185,6 +200,7 @@ export const DEFAULT_SETTINGS: ClaudeCodeTabsSettings = {
 	enableWebglRenderer: true,
 	enableOsc52ClipboardSync: true,
 	enableShellCwdTracking: true,
+	installManagedHooks: true,
 	enableHookNotifications: false,
 	enableHookNotificationSound: false,
 	hookEventsFilePath: '',

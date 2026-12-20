@@ -1,0 +1,108 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { setTimeout as sleep } from 'timers/promises';
+import type { Session } from '../types';
+import type { HookEvent } from '../HookEventMonitor';
+import { makeReply } from '../LastReply';
+import type { PublicReply } from '../PublicApi';
+
+const events = ['SessionStart', 'PreInvocation', 'Stop'] as const;
+
+// Shared across vaults. Only agy tabs receive the two path variables.
+const command = 'if [ -n "$TAT_SESSION_ID" ] && [ -n "$TAT_AGY_RELAY" ] && [ -n "$TAT_AGY_EVENTS" ]; then python3 "$TAT_AGY_RELAY" agy "$TAT_AGY_EVENTS" --tat-session "$TAT_SESSION_ID"; fi; echo "{}"';
+
+export const agyHookConfig = {
+	'terminal-agent-tabs': Object.fromEntries(events.map(event => [event, [{ command }]]))
+};
+
+export function isAgyId(id: unknown): id is string {
+	return typeof id === 'string' && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id);
+}
+
+export interface AgyHook {
+	event: typeof events[number];
+	id: string;
+	complete: boolean;
+	file?: string;
+	firstStep?: number;
+}
+
+export function parseAgyHook(data: Record<string, unknown>, tatSessionId?: string, loggedAtMs?: number): HookEvent | null {
+	const event = events.find(name => name === data.hookEventName);
+	const id = data.conversationId;
+	if (!event || !tatSessionId || !isAgyId(id) || (data.rootConversationId && data.rootConversationId !== id)) return null;
+	const complete = event === 'Stop' && data.terminationReason === 'NO_TOOL_CALL';
+	return {
+		tatSessionId, loggedAtMs, source: 'agy',
+		notificationType: complete ? 'task_complete' : 'agent_event',
+		notificationTitle: complete ? 'Task complete' : 'Agent event',
+		message: complete ? 'Task complete' : event,
+		soundKind: complete ? 'complete' : 'event',
+		agy: {
+			id, event, complete,
+			file: typeof data.transcriptPath === 'string' ? data.transcriptPath : undefined,
+			firstStep: typeof data.initialNumSteps === 'number' ? data.initialNumSteps : undefined
+		}
+	};
+}
+
+// Only the last step of the completed invocation can be the answer. Never
+// backtrack to an earlier response while agy is flushing the transcript.
+export async function readAgyReply(home: string, hook: AgyHook, endedAt: Date, firstStep = 0): Promise<PublicReply | null> {
+	const file = path.join(home, '.gemini', 'antigravity-cli', 'brain', hook.id, '.system_generated', 'logs', 'transcript_full.jsonl');
+	if (!hook.complete || !isAgyId(hook.id) || hook.file !== file) return null;
+	for (const delay of [0, 100, 400, 800]) {
+		if (delay) await sleep(delay);
+		try {
+			const handle = await fs.promises.open(file, 'r');
+			try {
+				const { size } = await handle.stat();
+				const tail = Buffer.alloc(Math.min(size, 8 * 1024 * 1024));
+				const { bytesRead } = await handle.read(tail, 0, tail.length, size - tail.length);
+				const line = tail.toString('utf8', 0, bytesRead).trimEnd().split('\n').pop();
+				if (!line) continue;
+				const row = JSON.parse(line) as Record<string, unknown>;
+				if (row.source === 'MODEL' && row.type === 'PLANNER_RESPONSE' && row.status === 'DONE'
+					&& typeof row.step_index === 'number' && row.step_index >= firstStep && typeof row.content === 'string') {
+					return makeReply(row.content, endedAt, 'agy-transcript');
+				}
+			} finally {
+				await handle.close();
+			}
+		} catch { /* Missing or partially written transcript. */ }
+	}
+	return null;
+}
+
+// Hook polling can trail the screen. A delayed invocation must not hide a
+// newer approval. A delayed Stop can still supply the previous turn's reply.
+export function handleAgyHook(
+	session: Pick<Session, 'conversation' | 'status' | 'createdAt' | 'observedAt' | 'lastTurnEndedAt'>,
+	hook: AgyHook, loggedAtMs: number, home: string,
+	update: (event: 'hook-working' | 'hook-stop') => void
+): boolean {
+	const state = session.conversation;
+	if (!state || session.status !== 'running' || loggedAtMs < session.createdAt.getTime()) return false;
+	// Delivery of an older completion is independent of conversation capture.
+	if (loggedAtMs < (state.observedAt ?? -Infinity)) {
+		if (hook.event === 'Stop') update('hook-stop');
+		return hook.complete;
+	}
+	const late = session.lastTurnEndedAt && loggedAtMs < session.lastTurnEndedAt.getTime();
+	if (late && hook.event !== 'Stop') return false;
+	state.observedAt = loggedAtMs;
+	if (state.id !== hook.id) {
+		state.id = hook.id;
+		state.onCaptured(hook.id);
+		state.firstStep = undefined;
+		state.reply = undefined;
+	}
+	if (hook.event === 'PreInvocation') {
+		state.firstStep = hook.firstStep;
+		if (loggedAtMs >= (session.observedAt ?? -Infinity)) update('hook-working');
+	}
+	if (hook.event !== 'Stop') return false;
+	if (hook.complete && (!late || !state.reply)) state.reply = readAgyReply(home, hook, new Date(loggedAtMs), state.firstStep);
+	update('hook-stop');
+	return hook.complete;
+}

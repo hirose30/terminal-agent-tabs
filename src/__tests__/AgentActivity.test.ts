@@ -1,9 +1,9 @@
+import { preToolUseActivityEvent } from '../agents/ClaudeHooks';
 import { describe, it, expect } from 'vitest';
 import {
 	isAgentSignal,
 	nextAgentActivity,
 	hookActivityEvent,
-	preToolUseActivityEvent,
 	countBlockedSessions,
 	isBlockedClearingInput
 } from '../AgentActivity';
@@ -11,8 +11,8 @@ import type { AgentActivityState, SessionStatus } from '../types';
 
 it('excludes local unblock and generated titles from agent signals', () => {
 	expect(isAgentSignal('user-input')).toBe(false);
-	expect(isAgentSignal('osc-codex-idle', 'default')).toBe(false);
-	expect(isAgentSignal('osc-codex-idle', 'observed')).toBe(true);
+	expect(isAgentSignal('osc-clear-idle', 'default')).toBe(false);
+	expect(isAgentSignal('osc-clear-idle', 'observed')).toBe(true);
 	expect(isAgentSignal('hook-blocked')).toBe(true);
 	expect(isAgentSignal('hook-stop')).toBe(true);
 });
@@ -230,13 +230,13 @@ describe('Codex title transitions', () => {
 			expect(nextAgentActivity(from, 'osc-blocked')).toBe('blocked');
 		});
 		it(`plain title sets idle from ${from}`, () => {
-			expect(nextAgentActivity(from, 'osc-codex-idle')).toBe('idle');
+			expect(nextAgentActivity(from, 'osc-clear-idle')).toBe('idle');
 		});
 	}
 	it('clears approval on a plain title without requiring user input or a hook', () => {
 		const blocked = nextAgentActivity('working', 'osc-blocked');
 		expect(nextAgentActivity(blocked, 'osc-idle')).toBe('blocked');
-		expect(nextAgentActivity(blocked, 'osc-codex-idle')).toBe('idle');
+		expect(nextAgentActivity(blocked, 'osc-clear-idle')).toBe('idle');
 		expect(nextAgentActivity(blocked, 'osc-working')).toBe('working');
 	});
 });

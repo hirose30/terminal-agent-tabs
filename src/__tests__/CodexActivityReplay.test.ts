@@ -36,7 +36,7 @@ describe('recorded Codex title replay', () => {
 							if (activity.state === null) continue;
 							state = nextAgentActivity(state,
 								activity.state === 'working' ? 'osc-working'
-									: activity.state === 'blocked' ? 'osc-blocked' : 'osc-codex-idle');
+									: activity.state === 'blocked' ? 'osc-blocked' : 'osc-clear-idle');
 							if (transitions[transitions.length - 1] !== state) transitions.push(state);
 							if (state === 'blocked') blockedHeaders.add(activity.cleanTitle);
 						}

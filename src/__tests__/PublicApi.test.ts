@@ -34,7 +34,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		supportsResume: true,
 		launchCwd: '/Users/me/project',
 		resumeKey: 'resume-key',
-		codexSessionId: 'codex-id',
+		agentSessionId: 'codex-id',
 		tabLaunchConfig: { cliId: 'claude', additionalArgs: [] },
 		lastOutputLine: 'last line',
 		debugLogPath: '/tmp/debug.log',
@@ -54,7 +54,7 @@ function makeContext(overrides: Partial<CreateSessionContext> = {}): CreateSessi
 		],
 		isAbsolutePath: (p) => p.startsWith('/'),
 		directoryExists: (p) => ['/vault', '/work/repo'].includes(p),
-		claudeTranscriptExists: (_cwd, id) => id === 'known-conversation',
+		conversationExists: (_cwd, id) => id === 'known-conversation',
 		...overrides
 	};
 }
@@ -77,6 +77,12 @@ function apiOver(getSessions: () => Iterable<Session>, overrides: Partial<Public
 }
 
 describe('toPublicSessionInfo', () => {
+	it('masks even a settled deadline behind a startup screen', () => {
+		const startupScreen = 'Announcement: Your 2026 Codex Recap';
+		const session = makeSession({ startupScreen, readiness: { deadline: 1, idleSince: 0 } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ startupScreen, agentReadyAt: null });
+	});
+
 	it('maps session fields to the public shape', () => {
 		expect(toPublicSessionInfo(makeSession())).toEqual({
 			sessionId: 'sess-1',
@@ -118,10 +124,15 @@ describe('toPublicSessionInfo', () => {
 		]);
 	});
 
-	it('exposes the first ready time for a custom agent profile', () => {
+	it.each(['codex', 'grok', 'agy'] as const)('exposes the first ready time for a custom %s profile', agentKind => {
 		const deadline = Date.parse('2026-10-12T08:00:06.000Z');
-		const session = makeSession({ cliId: 'custom', agentKind: 'codex', readiness: { deadline, idleSince: deadline } });
-		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind: 'codex', agentReadyAt: '2026-10-12T08:00:06.000Z' });
+		const session = makeSession({ cliId: 'custom', agentKind, readiness: { deadline, idleSince: deadline } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: '2026-10-12T08:00:06.000Z' });
+	});
+
+	it.each(['none'] as const)('reports %s without readiness', agentKind => {
+		const session = makeSession({ agentKind, readiness: { deadline: 1, idleSince: 0 } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: null });
 	});
 
 	it('maps the last turn end time', () => {
@@ -452,6 +463,16 @@ describe('createPublicApi().sendMessage', () => {
 		return { api, events };
 	}
 
+	it('withholds the delayed Enter if a startup screen appears during paste', async () => {
+		const session = makeSession({ process: fakeProcess(true) });
+		const { api, events } = setup(session);
+		const pending = api.sendMessage('sess-1', 'task');
+		session.startupScreen = 'Confirmation: folder trust';
+		await expect(pending).resolves.toBe(false);
+		await expect(api.sendMessage('sess-1', 'task')).resolves.toBe(false);
+		expect(events).toEqual(['write:"task"', `delay:${SUBMIT_DELAY_MS}`]);
+	});
+
 	it('types the text, waits, then presses Enter as a separate write', async () => {
 		const { api, events } = setup(makeSession({ process: fakeProcess(true) }));
 		await expect(api.sendMessage('sess-1', 'line 1\nline 2')).resolves.toBe(true);
@@ -521,7 +542,7 @@ describe('profile-specific resume validation', () => {
 				{ id: 'claude-priv', name: 'Private', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true },
 				{ id: 'claude-sg', name: 'SG', agentKind: 'claude', resumeStrategy: 'assign-id', supportsResume: true }
 			],
-			claudeTranscriptExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
+			conversationExists: (cwd, id, cliId) => cwd === '/vault' && id === 'private-id' && cliId === 'claude-priv'
 		});
 		expect(resolveCreateSessionOptions({ cliId: 'claude-priv', startMode: 'resume', resumeId: 'private-id' }, ctx).resumeKey)
 			.toBe('private-id');
@@ -539,4 +560,27 @@ describe('getLastReply', () => {
 		expect(copy).not.toBe(reply);
 		expect(await api.getLastReply('missing')).toBeNull();
 	});
+});
+
+it('requires an exact conversation UUID for explicit agy resume', () => {
+	const ctx = makeContext({ profiles: [
+		{ id: 'agy', name: 'agy', agentKind: 'agy', resumeStrategy: 'agy-conversation', supportsResume: true }
+	] });
+	const opts = { cliId: 'agy', startMode: 'resume' } as const;
+	const resumeId = '11111111-2222-3333-4444-555555555555';
+	expect(resolveCreateSessionOptions({ ...opts, resumeId }, ctx).agyConversationId).toBe(resumeId);
+	expect(() => resolveCreateSessionOptions(opts, ctx)).toThrow(/resumeId/);
+	expect(() => resolveCreateSessionOptions({ ...opts, resumeId: '--continue' }, ctx)).toThrow(/resumeId/);
+});
+
+it('validates Grok resume against the selected workspace and forwards the assigned key', () => {
+	const resumeId = '11111111-2222-3333-4444-555555555555';
+	const ctx = makeContext({
+		profiles: [{ id: 'grok', name: 'Grok', agentKind: 'grok', resumeStrategy: 'assign-id', supportsResume: true }],
+		conversationExists: (cwd, id, cliId) => cwd === '/work/repo' && id === resumeId && cliId === 'grok'
+	});
+	const opts = { cliId: 'grok', startMode: 'resume', cwd: '/work/repo' } as const;
+	expect(resolveCreateSessionOptions({ ...opts, resumeId }, ctx).resumeKey).toBe(resumeId);
+	expect(() => resolveCreateSessionOptions(opts, ctx)).toThrow(/resumeId/);
+	expect(() => resolveCreateSessionOptions({ ...opts, resumeId, cwd: '/vault' }, ctx)).toThrow(/no conversation/);
 });

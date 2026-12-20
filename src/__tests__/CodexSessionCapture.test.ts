@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { readCodexReply } from '../CodexReply';
-import { CodexSessionCapture } from '../CodexSessionCapture';
+import { readCodexReply } from '../agents/CodexReply';
+import { CodexSessionCapture } from '../agents/CodexSessionCapture';
 
 const tmpHomes: string[] = [];
 

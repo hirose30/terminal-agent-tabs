@@ -1,8 +1,12 @@
 import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
-import { findRollout, readCodexReply } from './CodexReply';
-import { stopCompletion, type ReplyMode } from './LastReply';
+import { agents } from './agents';
+import { launchCapabilities, dispatchHook, hookLaunch } from './agents/hooks';
+import type { HookEvent } from './HookEventMonitor';
+import type { AgentRuntime, Definition } from './agents/definition';
+import { prepareManagedHooks } from './ManagedHooks';
+import { isStopMode, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,10 +15,13 @@ import { FileSystemAdapter, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
+import { TurnSettlement } from './TurnSettlement';
+import { startupScreen } from './StartupScreen';
 import { nextReadyTime } from './AgentReadiness';
-import { resolveAgentKind, resolveResumeStrategy, claudeTranscriptPath, codexSessionsRoot, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
-import { CodexSessionCapture, type CodexLaunch } from './CodexSessionCapture';
-import { countBlockedSessions, isAgentSignal, nextAgentActivity } from './AgentActivity';
+import { resolveAgentKind, resolveResumeStrategy, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
+import type { OutputEvent } from './OutputMonitor';
+import { applyActivity, retireVisiblePrompt, screenActivity, type ActivityOptions } from './ActivitySignals';
+import { countBlockedSessions, isPromptAnswer } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
 	Session,
@@ -24,7 +31,7 @@ import type {
 	ResumeStrategy
 } from './types';
 import { isSafeResumeKey } from './PersistedSessionState';
-import { buildHookSettingsPayload } from './HookLogMaintenance';
+import { resumeDefinition, launchArgs, supportsResume, transcriptRoot } from './agents/resume';
 import { sessionEnv } from './SpawnEnv';
 import type { OutputDetectionProfile } from './OutputMonitor';
 
@@ -32,8 +39,6 @@ export const SPECIAL_CLI_ID_DEFAULT_SHELL = '__default_shell__';
 
 /** Phase 4: cap persisted scrollback to keep plugin-dir files small. */
 const SCROLLBACK_MAX_CHARS = 400_000;
-const CODEX_CAPTURE_WINDOW_MS = 15_000;
-const DROPPED_SESSION_METADATA_TTL_MS = 5 * 60 * 1000;
 
 export type SessionChangeCallback = () => void;
 
@@ -55,14 +60,26 @@ export class SessionManager {
 	private pluginDir: string;
 	private changeListeners: Set<SessionChangeCallback> = new Set();
 	private readonly notifiedAgentProfiles = new Set<string>();
-	private readonly pendingCaptures = new WeakMap<Session, {
-		capture: CodexSessionCapture;
-		launch: CodexLaunch;
-		onCaptured?: (id: string) => void;
-		pollUntil: number;
-	}>();
-	private codexSessionClaims: Map<string, string> = new Map();
-	private droppedSessionMetadata: Map<string, { codexSessionId: string; expiresAt: number }> = new Map();
+	private readonly runtimes = new Map<Definition, AgentRuntime>();
+
+	private runtimeFor(agent: Definition): AgentRuntime | undefined {
+		if (!agent.runtime) return;
+		let runtime = this.runtimes.get(agent);
+		if (!runtime) {
+			runtime = new agent.runtime({
+				sessions: this.sessions,
+				debug: (message, error) => { if (this.isDebugEnabled()) console.debug(message, error); },
+				save: () => this.plugin.app.workspace.requestSaveLayout(),
+				changed: () => this.notifyChange(),
+				complete: (session, message, endedAt) => {
+					this.updateSessionActivity(session.sessionId, 'hook-stop', { loggedAtMs: endedAt });
+					if (message !== undefined) this.plugin.notifyTerminal(session.sessionId, 'task_complete', message);
+				}
+			});
+			this.runtimes.set(agent, runtime);
+		}
+		return runtime;
+	}
 
 	constructor(plugin: ClaudeCodeTabsPlugin) {
 		this.plugin = plugin;
@@ -206,7 +223,7 @@ export class SessionManager {
 		return [...missing, ...existing].join(sep);
 	}
 
-	private getSpawnEnv(sessionId: string, profile: CliProfile): NodeJS.ProcessEnv {
+	private getSpawnEnv(sessionId: string, profile: CliProfile, resumeKey?: string) {
 		const envPath = process.env.PATH || '';
 		// Drop markers of the session/terminal Obsidian was launched from (#44), so a
 		// terminal-launched Obsidian gives its tabs the same environment as a Dock launch.
@@ -235,7 +252,24 @@ export class SessionManager {
 			env.TAT_REAL_ZDOTDIR = process.env.ZDOTDIR || os.homedir();
 			env.ZDOTDIR = this.shellIntegrationDir();
 		}
-		return env;
+		const kind = resolveAgentKind(profile);
+		const settings = this.plugin.settings;
+		const relay = path.join(this.pluginDir, 'resources', 'hook-relay.py');
+		const log = this.plugin.getEffectiveHookEventsFilePath();
+		const strategy = agents[kind].hooks;
+		let capabilities = launchCapabilities(kind, settings, !strategy || fs.existsSync(relay), profile);
+		try {
+			const prepared = prepareManagedHooks(kind, capabilities.hooks, os.homedir(), relay, log);
+			Object.assign(env, prepared.env);
+		} catch (error) {
+			capabilities = launchCapabilities(kind, settings, false, profile);
+			console.warn('[TerminalAgentTabs] Cannot install hooks for', kind, error);
+			new Notice(`Could not install hooks for ${profile.displayName}. Check the console for details.`);
+		}
+		const key = resumeDefinition(profile).args?.assign ? resumeKey : undefined;
+		const launch = hookLaunch(kind, capabilities, relay, log, sessionId, key);
+		Object.assign(env, launch.env);
+		return { kind, env, capabilities, hookArgs: launch.args };
 	}
 
 	/** Register a listener for session state changes. Returns an unsubscribe function. */
@@ -252,15 +286,7 @@ export class SessionManager {
 
 	private dropSession(sessionId: string): void {
 		const session = this.sessions.get(sessionId);
-		if (session?.codexSessionId) {
-			this.droppedSessionMetadata.set(sessionId, {
-				codexSessionId: session.codexSessionId,
-				expiresAt: Date.now() + DROPPED_SESSION_METADATA_TTL_MS
-			});
-		}
-		for (const [codexSessionId, ownerSessionId] of this.codexSessionClaims) {
-			if (ownerSessionId === sessionId) this.codexSessionClaims.delete(codexSessionId);
-		}
+		session?.runtime?.drop(sessionId);
 		this.sessions.delete(sessionId);
 		if (this.lastActiveSessionId === sessionId) {
 			this.lastActiveSessionId = null;
@@ -327,9 +353,7 @@ export class SessionManager {
 	/** Select CLI-specific screen rules without exposing profile internals to the view. */
 	getOutputDetectionProfile(sessionId: string): OutputDetectionProfile {
 		const session = this.sessions.get(sessionId);
-		if (!session) return 'generic';
-		const profile = this.resolveCliProfile(session.cliId);
-		return resolveAgentKind(profile) === 'codex' ? 'codex' : 'generic';
+		return session?.capabilities?.screenProfile ?? 'generic';
 	}
 
 	private resolveCliProfile(cliId: string): CliProfile {
@@ -358,124 +382,23 @@ export class SessionManager {
 	 * `assign-id` tab can be resumed. Read-only check against the profile’s projects directory.
 	 * Claude encodes the cwd by realpath-ing it and replacing '/' and '.' with '-'.
 	 */
-	claudeTranscriptExists(cwd: string, sessionId: string, cliId: string): boolean {
+	conversationExists(cwd: string, sessionId: string, cliId: string): boolean {
 		if (!cwd || !sessionId) return false;
 		try {
 			let real = cwd;
 			try { real = fs.realpathSync(cwd); } catch { /* fall back to the raw path */ }
-			const transcript = claudeTranscriptPath(this.resolveCliProfile(cliId), real, sessionId, os.homedir());
-			return fs.existsSync(transcript);
+			const profile = this.resolveCliProfile(cliId);
+			const agent = resumeDefinition(profile);
+			const home = os.homedir();
+			return agent.exists?.(home, real, sessionId, transcriptRoot(agent, profile, home)) ?? false;
 		} catch {
 			return false;
 		}
 	}
 
-	/**
-	 * Tier1 (Codex) B3 fix. Codex picks its own session id, so after launching a codex tab we
-	 * watch the profile’s sessions directory for the rollout this spawn created (cwd match, created at/after
-	 * the spawn time) and record its id on the session. getState() then persists it so restore
-	 * can `codex resume <id>` instead of `--last`. Best-effort: any failure leaves the prior id
-	 * intact and restore falls back to `--last` (no regression). Re-runs on resume too, so a
-	 * fork-on-resume id is picked up; an append-on-resume keeps the existing id.
-	 */
-	private tryCaptureCodexSessionId(session: Session): void {
-		const pending = this.pendingCaptures.get(session);
-		if (!pending || this.sessions.get(session.sessionId) !== session) return;
-		const peers: CodexLaunch[] = [];
-		for (const other of this.sessions.values()) {
-			const peer = this.pendingCaptures.get(other);
-			if (other !== session && peer && other.status === 'running') peers.push(peer.launch);
-		}
-		const result = pending.capture.findForLaunch(pending.launch, this.getClaimedCodexSessionIds(session.sessionId), peers);
-		if (!result) return;
-		this.pendingCaptures.delete(session);
-		const { id, file } = result;
-		session.codexRolloutPath = file;
-		if (id === session.codexSessionId) return;
-		if (session.codexSessionId) this.codexSessionClaims.delete(session.codexSessionId);
-		session.codexSessionId = id;
-		this.codexSessionClaims.set(id, session.sessionId);
-		pending.onCaptured?.(id);
-		try { this.plugin.app.workspace.requestSaveLayout(); } catch { /* ignore */ }
-		this.notifyChange();
-	}
-
-	/** Extend a running poll or restart it when a late turn begins. */
-	private async captureCodexSessionId(session: Session): Promise<void> {
-		const pending = this.pendingCaptures.get(session);
-		if (!pending) return;
-		const polling = pending.pollUntil !== 0;
-		pending.pollUntil = Date.now() + CODEX_CAPTURE_WINDOW_MS;
-		if (polling) return;
-		try {
-			while (Date.now() < pending.pollUntil && this.sessions.get(session.sessionId) === session) {
-				this.tryCaptureCodexSessionId(session);
-				if (!this.pendingCaptures.has(session)) return;
-				await new Promise((resolve) => setTimeout(resolve, 1000));
-			}
-		} catch (error) {
-			if (this.isDebugEnabled()) console.debug('[TerminalAgentTabs] Codex session id capture failed:', error);
-		} finally {
-			pending.pollUntil = 0;
-			// A resumed tab with an existing ID needs only the initial fork check.
-			if (session.codexSessionId) this.pendingCaptures.delete(session);
-		}
-	}
-
-	private getClaimedCodexSessionIds(currentSessionId: string): Set<string> {
-		this.pruneDroppedSessionMetadata();
-		const ids = new Set<string>();
-		for (const session of this.sessions.values()) {
-			if (session.sessionId !== currentSessionId && session.codexSessionId) {
-				ids.add(session.codexSessionId);
-			}
-		}
-		for (const [codexSessionId, ownerSessionId] of this.codexSessionClaims) {
-			if (ownerSessionId !== currentSessionId) ids.add(codexSessionId);
-		}
-		for (const [sessionId, metadata] of this.droppedSessionMetadata) {
-			if (sessionId !== currentSessionId) ids.add(metadata.codexSessionId);
-		}
-		return ids;
-	}
-
-	private pruneDroppedSessionMetadata(): void {
-		const now = Date.now();
-		for (const [sessionId, metadata] of this.droppedSessionMetadata) {
-			if (metadata.expiresAt <= now) this.droppedSessionMetadata.delete(sessionId);
-		}
-	}
-
-	private buildLaunchCommand(profile: CliProfile, tatSessionId: string, startMode: StartMode, additionalArgs: string[], resumeKey?: string, codexSessionId?: string) {
-		const strategy = this.resolveResumeStrategy(profile);
-		const legacyCanResume = profile.supportsResume && profile.resumeArgs.length > 0;
-		const canResume = strategy === 'assign-id' || strategy === 'continue-latest' || legacyCanResume;
-
-		const hookArgs = this.buildHookArgs(profile, tatSessionId);
-		const base = [...hookArgs, ...profile.defaultArgs];
-
-		let coreArgs: string[];
-		if (strategy === 'assign-id' && resumeKey) {
-			// Tier1 (Claude): deterministic per-tab id — assign on new, resume by id on restore.
-			coreArgs = startMode === 'continue'
-				? [...base, '--resume', resumeKey]
-				: [...base, '--session-id', resumeKey];
-		} else if (strategy === 'continue-latest' && startMode === 'continue') {
-			// Tier1 (Codex): resume this tab's exact prior session by id when we captured one,
-			// so two codex tabs in the same cwd don't both grab `--last` (which would collapse
-			// them onto the same most-recent session). Fall back to `--last` when no id is known.
-			// Global/default args must precede the `resume` subcommand (hookArgs is empty for codex).
-			coreArgs = codexSessionId
-				? [...base, 'resume', codexSessionId]
-				: [...base, 'resume', '--last'];
-		} else if (startMode === 'continue' && legacyCanResume) {
-			// Legacy interactive resume (e.g. picker) for profiles without a Tier1 strategy.
-			coreArgs = [...base, ...profile.resumeArgs];
-		} else {
-			coreArgs = [...base];
-		}
-
-		const args = [...coreArgs, ...additionalArgs];
+	private buildLaunchCommand(profile: CliProfile, hookArgs: string[], startMode: StartMode, additionalArgs: string[], resumeKey?: string, agentId?: string, conversationId?: string) {
+		const canResume = supportsResume(profile);
+		const args = launchArgs(profile, hookArgs, startMode, additionalArgs, resumeKey, agentId, conversationId);
 
 		// GUI-launched Obsidian inherits launchd's minimal PATH and never loads
 		// the user's shell rc files (.zprofile/.zshrc/.bashrc). When the user
@@ -501,57 +424,9 @@ export class SessionManager {
 		};
 	}
 
-	/**
-	 * Check if a CLI profile supports Claude Code's --settings hook injection.
-	 * Returns true for profiles whose resolved agent kind is Claude Code.
-	 */
-	private supportsClaudeHooks(profile: CliProfile): boolean {
-		return resolveAgentKind(profile) === 'claude';
-	}
-
-	/**
-	 * Build --settings args to auto-inject hooks for Claude Code profiles.
-	 * This enables notifications without manual hook configuration.
-	 *
-	 * The relay command embeds the plugin-side session id (--tat-session) so
-	 * hook events link back to their tab deterministically. Claude's own
-	 * session_id is not reliable for this: resumed sessions (--resume) fork
-	 * to a fresh id that matches no resumeKey.
-	 */
-	private buildHookArgs(profile: CliProfile, tatSessionId: string): string[] {
-		if (!this.supportsClaudeHooks(profile)) return [];
-
-		const eventsFilePath = this.plugin.getEffectiveHookEventsFilePath();
-		const relayPath = path.join(this.pluginDir, 'resources', 'hook-relay.py');
-
-		try {
-			if (!fs.existsSync(relayPath)) return [];
-		} catch {
-			return [];
-		}
-
-		const makeCmd = (hookType: string) =>
-			`python3 "${relayPath}" ${hookType} "${eventsFilePath}" --tat-session "${tatSessionId}"`;
-
-		const { hookLogNotificationEnabled, hookLogStopEnabled, hookLogPreToolUseEnabled } = this.plugin.settings;
-		const payload = buildHookSettingsPayload(
-			{
-				notification: hookLogNotificationEnabled,
-				stop: hookLogStopEnabled,
-				preToolUse: hookLogPreToolUseEnabled
-			},
-			makeCmd
-		);
-		if (!payload) return [];
-
-		return ['--settings', JSON.stringify(payload)];
-	}
-
 	isResumeSupportedForConfig(launchConfig: TabLaunchConfig): boolean {
 		const profile = this.resolveCliProfile(launchConfig.cliId);
-		const strategy = this.resolveResumeStrategy(profile);
-		if (strategy === 'assign-id' || strategy === 'continue-latest') return true;
-		return profile.supportsResume && profile.resumeArgs.length > 0;
+		return supportsResume(profile);
 	}
 
 	createSession(
@@ -562,8 +437,9 @@ export class SessionManager {
 		launchConfig?: Partial<TabLaunchConfig>,
 		cwd?: string,
 		resumeKey?: string,
-		codexSessionId?: string,
-		onCodexSessionIdCaptured?: (codexSessionId: string) => void
+		agentId?: string,
+		onCaptured?: (agentId: string) => void,
+		conversation?: Session['conversation']
 	): Session {
 		const resolvedLaunchConfig = this.resolveLaunchConfig(launchConfig);
 		// Phase 1 (Tier0): launch in the persisted/requested cwd, defaulting to the vault.
@@ -579,24 +455,21 @@ export class SessionManager {
 		const profile = this.resolveCliProfile(resolvedLaunchConfig.cliId);
 		if (shouldShowAgentNotice(profile, this.notifiedAgentProfiles)) {
 			this.notifiedAgentProfiles.add(profile.id);
-			new Notice(`Could not detect the agent for ${profile.displayName}. If this command runs Claude Code or Codex, choose that agent kind in the profile settings.`);
+			const message = agents.none.launchNotice?.(profile.displayName);
+			if (message) new Notice(message);
 		}
-		const kind = resolveAgentKind(profile);
-		const captureCodexSession = kind === 'codex' || this.resolveResumeStrategy(profile) === 'continue-latest';
-		const codexSessionsDir = codexSessionsRoot(profile, os.homedir());
-		const capture = new CodexSessionCapture({
-			sessionsDir: codexSessionsDir,
-			debug: (message, error) => {
-				if (this.isDebugEnabled()) console.debug(message, error);
-			}
-		});
+		const { kind, env, capabilities, hookArgs } = this.getSpawnEnv(sessionId, profile, resumeKey);
+		const captureAgent = capabilities.captureAgent;
+		const runtime = captureAgent && this.runtimeFor(captureAgent);
+		const root = captureAgent && transcriptRoot(captureAgent, profile, os.homedir());
 		const launchCommand = this.buildLaunchCommand(
 			profile,
-			sessionId,
+			hookArgs,
 			startMode,
 			resolvedLaunchConfig.additionalArgs,
 			resumeKey,
-			codexSessionId
+			agentId,
+			conversation?.id
 		);
 
 		const commandPath = launchCommand.executablePath;
@@ -611,12 +484,12 @@ export class SessionManager {
 		const stderrDecoder = new StringDecoder('utf8');
 		const defaultHeader = `${profile.displayName} Session`;
 
-		const launch = captureCodexSession ? capture.prepareLaunch(launchCwd) : undefined;
+		const attach = root ? runtime?.prepare(root, launchCwd) : undefined;
 		try {
 			childProcess = spawn('python3', [helperPath, commandPath, ...commandArgs], {
 				cwd: launchCwd,
 				stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-				env: this.getSpawnEnv(sessionId, profile)
+				env
 			});
 
 			if (childProcess.stdio && childProcess.stdio[3]) {
@@ -657,36 +530,31 @@ export class SessionManager {
 			headerText: defaultHeader,
 			status: 'running',
 			agentKind: kind,
+			capabilities,
 			agentActivity: 'unknown',
 			agentActivityChangedAt: null,
 			exitCode: null,
 			createdAt: new Date(),
 			cliId: profile.id,
-			replyMode: kind === 'codex' ? 'codex-transcript' : kind === 'claude'
-				? (this.plugin.settings.hookLogStopEnabled ? 'claude-stop-hook' : 'stop-disabled') : 'unsupported',
-			codexSessionsDir: kind === 'codex' ? codexSessionsDir : undefined,
+			conversation: capabilities.hooks && agents[kind].capture === 'hook' ? conversation : undefined,
+			runtime,
 			supportsResume: launchCommand.supportsResume,
 			launchCwd,
 			// Seed with the restored id (if any); the post-launch capture below refreshes it.
-			codexSessionId,
+			agentSessionId: agentId,
 			resumeKey,
 			tabLaunchConfig: resolvedLaunchConfig,
 			debugLogPath: debugTarget?.logPath,
 			debugStream: debugTarget?.stream ?? null
 		};
 
+		const timing = agents[kind].settle;
+		if (timing) session.settlement = new TurnSettlement(timing);
 		this.sessions.set(sessionId, session);
 		this.lastActiveSessionId = sessionId;
 		this.notifyChange();
 
-		// Tier1 (Codex) B3 fix: codex assigns its own session id, so capture the id this spawn
-		// just created and store it on the session for restore-by-id. Best-effort, async.
-		if (launch) {
-			this.pendingCaptures.set(session, {
-				capture, launch, onCaptured: onCodexSessionIdCaptured, pollUntil: 0
-			});
-			void this.captureCodexSessionId(session);
-		}
+		attach?.(session, onCaptured);
 
 		if (childProcess.stdout) {
 			childProcess.stdout.on('data', (data: Buffer) => {
@@ -822,9 +690,11 @@ export class SessionManager {
 		return this.sessions.get(sessionId);
 	}
 
-	getRetainedCodexSessionId(sessionId: string): string | undefined {
-		this.pruneDroppedSessionMetadata();
-		return this.droppedSessionMetadata.get(sessionId)?.codexSessionId;
+	getRetainedSessionId(sessionId: string): string | undefined {
+		for (const runtime of this.runtimes.values()) {
+			const id = runtime.retained(sessionId);
+			if (id) return id;
+		}
 	}
 
 	getAllSessions(): Session[] {
@@ -913,8 +783,15 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
-				const pending = this.pendingCaptures.get(session);
-				if (pending && data.includes('\r')) pending.launch.enterMs ??= Date.now();
+				if (isPromptAnswer(data)) {
+					session.lastInputAt = Date.now();
+					this.plugin.outputMonitor.answerPrompt(sessionId, data);
+				}
+				// A hooks-off working frame can supersede the pre-submit idle title.
+				if (!session.capabilities?.hooks && session.titleState === 'idle' && !session.startupScreen && data !== '\x1b\r' && data.includes('\r')) {
+					session.titleState = undefined;
+				}
+				session.runtime?.input(session, data);
 			} catch {
 				// stdin may be closed
 			}
@@ -929,25 +806,65 @@ export class SessionManager {
 		}
 	}
 
+	/** A rejected sample must remain eligible for the next redraw. */
+	acceptOutput(id: string, event: OutputEvent, pollHooks?: () => void): boolean {
+		const session = this.sessions.get(id);
+		if (!session || session.startupScreen) return false;
+		const activity = screenActivity(session, event, pollHooks);
+		if (activity) this.updateSessionActivity(id, activity);
+		else if (event.kind === 'screen' || (event.kind === 'action_needed' && event.agentActivity === 'blocked')
+			|| (event.kind === 'activity_update' && session.titleState === 'blocked')) return false;
+		return true;
+	}
+
+	applyHook(id: string, event: HookEvent, notify: () => void): void {
+		dispatchHook(event, this.sessions.get(id), os.homedir(), notify, (activity, reply) =>
+			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
+				permission: event.rawNotificationType === 'permission_prompt' }));
+	}
+
 	getReplyMode(sessionId: string): ReplyMode {
-		const mode = this.sessions.get(sessionId)?.replyMode;
-		if (mode === 'claude-stop-hook' && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
-		return mode ?? 'unsupported';
+		const mode = this.sessions.get(sessionId)?.capabilities?.reply ?? 'unsupported';
+		if (isStopMode(mode) && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
+		return mode;
 	}
 
 	async getLastReply(sessionId: string): Promise<PublicReply | null> {
 		const session = this.sessions.get(sessionId);
 		if (!session) return null;
 		const mode = this.getReplyMode(sessionId);
-		if (mode === 'claude-stop-hook') return session.lastReply ?? null;
-		if (mode === 'codex-transcript' && !session.codexSessionId) this.tryCaptureCodexSessionId(session);
-		const { codexSessionId: id, codexSessionsDir: root } = session;
-		if (mode !== 'codex-transcript' || !id || !root) return null;
-		const file = session.codexRolloutPath ?? await findRollout(root, id);
-		if (!file || session.codexSessionId !== id) return null;
-		session.codexRolloutPath = file;
-		const reply = await readCodexReply(file);
-		return this.sessions.get(sessionId) === session && session.codexSessionId === id ? reply : null;
+		if (isStopMode(mode)) return session.lastReply ?? null;
+		if (mode === 'unsupported' || mode === 'stop-disabled') return null;
+		return agents[session.agentKind].readReply?.(session) ?? null;
+	}
+
+	/** Run after xterm parses output, before the slower settled-output rules. */
+	checkStartupScreen(id: string, text: string): void {
+		const session = this.sessions.get(id);
+		if (!session || session.status !== 'running') return;
+		session.settlement?.render(text);
+		const screen = startupScreen(text);
+		const prompt = agents[session.agentKind].visiblePrompt;
+		if (prompt && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
+			if (!screen && prompt.test(text)) {
+				session.pendingPrompt ??= Date.now();
+			} else {
+				retireVisiblePrompt(session);
+			}
+		}
+		if (screen === session.startupScreen) return;
+		session.startupScreen = screen;
+		session.readiness = undefined;
+		if (screen) {
+			this.updateSessionActivity(id, 'screen-blocked');
+			this.plugin.notifyTerminal(id, 'action_needed', screen);
+		} else {
+			this.updateSessionActivity(id, 'screen-unblocked');
+			// Replay only an observed title. Dismissal itself says nothing about readiness.
+			if (!session.capabilities?.readiness) return;
+			if (session.titleState === 'idle') this.updateSessionActivity(id, 'osc-idle');
+			if (session.titleState === 'working') this.updateSessionActivity(id, 'osc-working');
+		}
 	}
 
 	/**
@@ -959,37 +876,11 @@ export class SessionManager {
 	updateSessionActivity(
 		sessionId: string,
 		event: AgentActivityEvent,
-		{ source, reply, loggedAtMs }: { source?: 'observed' | 'default'; reply?: string; loggedAtMs?: number } = {}
+		options: ActivityOptions = {}
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
-		// A turn that ends while already idle (a quick reply whose spinner was never seen)
-		// changes no state, so record the turn end itself for API callers waiting on a reply.
-		if (event === 'hook-stop') {
-			const stop = stopCompletion(reply, loggedAtMs, Date.now());
-			if (session.lastTurnEndedAt && stop.endedAt < session.lastTurnEndedAt) return;
-			session.lastTurnEndedAt = stop.endedAt;
-			if (stop.reply && this.getReplyMode(sessionId) === 'claude-stop-hook') session.lastReply = stop.reply;
-			// A delayed Stop must not clear a newer spinner or permission prompt.
-			if (session.agentActivityChangedAt && stop.endedAt < session.agentActivityChangedAt) return;
-		}
-		// A generated Codex tab label also parses as idle, even before the first PTY byte.
-		if (source !== 'default' && session.status === 'running') {
-			session.readiness = nextReadyTime(session.agentKind, session.readiness, event, Date.now());
-		}
-		const next = nextAgentActivity(session.agentActivity, event);
-		if (session.agentActivity !== next) {
-			session.agentActivity = next;
-			session.agentActivityChangedAt = new Date(loggedAtMs ?? Date.now());
-			session.agentSignalChangedAtMs = isAgentSignal(event, source)
-				? session.agentActivityChangedAt.getTime() : undefined;
-			const pending = this.pendingCaptures.get(session);
-			if (next === 'working' && pending && session.agentKind === 'codex' && !session.codexSessionId) {
-				pending.launch.workingMs = session.agentActivityChangedAt.getTime();
-				void this.captureCodexSessionId(session);
-			}
-			this.notifyChange();
-		}
+		applyActivity(session, event, options, this.getReplyMode(sessionId), () => this.notifyChange());
 	}
 
 	updateSessionHeader(sessionId: string, headerText: string): void {

@@ -1,3 +1,4 @@
+import { readIds } from './agents/ids';
 import { Plugin, WorkspaceLeaf, Notice, FuzzySuggestModal, App, Editor, FileSystemAdapter } from 'obsidian';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -24,8 +25,7 @@ import {
 	type SessionListDensity,
 	type TabLaunchConfig,
 } from './types';
-import { hookActivityEvent, preToolUseActivityEvent } from './AgentActivity';
-import { migrateCliProfiles, type LegacySettingsShape } from './SettingsMigration';
+import { migrateCliProfiles, migrateHookInstallation, type LegacySettingsShape } from './SettingsMigration';
 import { trimLogFileIfOversized } from './HookLogMaintenance';
 import {
 	createPublicApi,
@@ -106,8 +106,10 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				: undefined,
 			{
 				api: this.api,
+				settlement: (id) => this.sessionManager.getSession(id)?.settlement,
 				agentSignalChangedAt: (id) => this.sessionManager.getSession(id)?.agentSignalChangedAtMs,
-				replyMode: (id) => this.sessionManager.getReplyMode(id),
+				capabilities: (id) => this.sessionManager.getSession(id)?.capabilities,
+				replySource: (id) => this.sessionManager.getReplyMode(id),
 				now: () => Date.now(),
 				sleep: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 			}
@@ -144,12 +146,8 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
-			if (event.kind === 'activity_update') {
-				this.sessionManager.updateSessionActivity(sessionId, 'screen-unblocked');
-			} else if (event.kind === 'action_needed') {
-				if (event.agentActivity === 'blocked') {
-					this.sessionManager.updateSessionActivity(sessionId, 'screen-blocked');
-				}
+			if (!this.sessionManager.acceptOutput(sessionId, event, () => { void this.hookEventMonitor.poll(); })) return false;
+			if (event.kind === 'action_needed') {
 				this.notificationStore.addNotification(
 					sessionId, 'action_needed', 'Action Needed', event.message, 'terminal'
 				);
@@ -356,6 +354,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				loaded.enableOsc52ClipboardSync ?? DEFAULT_SETTINGS.enableOsc52ClipboardSync,
 			enableShellCwdTracking:
 				loaded.enableShellCwdTracking ?? DEFAULT_SETTINGS.enableShellCwdTracking,
+			installManagedHooks: migrateHookInstallation(loaded),
 			enableHookNotifications:
 				loaded.enableHookNotifications ?? DEFAULT_SETTINGS.enableHookNotifications,
 			enableHookNotificationSound:
@@ -428,40 +427,11 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	}
 
 	private handleHookEvent(event: import('./HookEventMonitor').HookEvent): void {
-		// AskUserQuestion shows its picker without firing any Notification
-		// hook, so its PreToolUse line is the only "waiting on the user"
-		// signal. Flip the activity dot only — like every agent_event it
-		// stays silent (no notification, no sound).
-		const preToolUseEvent = preToolUseActivityEvent(event.toolName);
-		if (preToolUseEvent) {
-			const target = this.resolveHookTargetSessionId(event);
-			if (target) {
-				this.sessionManager.updateSessionActivity(target, preToolUseEvent);
-			}
-		}
-
-		// Skip agent_event notifications (e.g. pre-tool-use) as they are
-		// high-frequency informational events that don't require user attention.
-		if (event.notificationType === 'agent_event') {
-			return;
-		}
-
 		const targetSessionId = this.resolveHookTargetSessionId(event);
+		this.sessionManager.applyHook(targetSessionId, event, () => this.notifyHook(targetSessionId, event));
+	}
 
-		// Drive the agent activity state from the hook stream. The heuristic
-		// fallback can still mis-attribute the event when several sessions
-		// run at once; that is self-repairing: if 'blocked' lands on a
-		// session that is actually mid-turn, its next braille spinner title
-		// flips it straight back to 'working'.
-		if (targetSessionId) {
-			const activityEvent = hookActivityEvent(event.notificationType, event.rawNotificationType);
-			if (activityEvent) {
-				// Never attach reply text to a heuristic fallback tab.
-				const reply = targetSessionId === event.tatSessionId ? event.lastAssistantMessage : undefined;
-				this.sessionManager.updateSessionActivity(targetSessionId, activityEvent, { reply, loggedAtMs: event.loggedAtMs });
-			}
-		}
-
+	private notifyHook(targetSessionId: string, event: import('./HookEventMonitor').HookEvent): void {
 		this.notificationStore.addNotification(
 			targetSessionId,
 			event.notificationType,
@@ -487,6 +457,14 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		});
 	}
 
+	notifyTerminal(id: string, type: 'action_needed' | 'task_complete', message: string): void {
+		const complete = type === 'task_complete';
+		const title = complete ? 'Task complete' : 'Action needed';
+		this.notificationStore.addNotification(id, type, title, message, 'terminal');
+		if (this.settings.enableHookNotifications) new Notice('[' + title + '] ' + message, complete ? 5000 : 10000);
+		this.playHookNotificationSound(complete ? 'complete' : 'action');
+	}
+
 	private playHookNotificationSound(kind: 'action' | 'complete' | 'event'): void {
 		if (!this.settings.enableHookNotificationSound) return;
 
@@ -497,7 +475,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				if (kind === 'action') {
 					window.setTimeout(() => {
 						try {
-							electron.shell.beep();
+							electron.shell?.beep();
 						} catch {
 							// ignore
 						}
@@ -600,7 +578,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 					return false;
 				}
 			},
-			claudeTranscriptExists: (cwd, id, cliId) => manager.claudeTranscriptExists(cwd, id, cliId)
+			conversationExists: (cwd, id, cliId) => manager.conversationExists(cwd, id, cliId)
 		};
 	}
 
@@ -665,7 +643,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				cwd: request.cwd,
 				startMode: request.startMode === 'resume' ? 'continue' : 'new',
 				resumeKey: request.resumeKey,
-				codexSessionId: request.codexSessionId,
+				...readIds(request),
 				background: request.background
 			}
 		};

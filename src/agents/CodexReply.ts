@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { parseCodexReply } from './LastReply';
-import type { PublicReply } from './PublicApi';
+import { parseCodexReply } from './CodexMessage';
+import type { PublicReply } from '../PublicApi';
 
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 

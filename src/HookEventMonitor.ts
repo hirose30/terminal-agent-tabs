@@ -4,11 +4,14 @@
  * events using cmux-style substring matching.
  */
 
+import type { HookDetails } from './agents/hooks';
+import { parseAgentHook } from './agents/hooks';
 import * as fs from 'fs';
 import type { NotificationType } from './types';
 import { isOverSizeLimit, planRotation, applyRotationPlan } from './HookLogMaintenance';
 
-export interface HookEvent {
+export interface HookEvent extends HookDetails {
+	silentActivity?: 'osc-idle' | 'osc-working' | 'hook-stop';
 	notificationType: NotificationType;
 	notificationTitle: string;
 	soundKind: 'action' | 'complete' | 'event';
@@ -32,6 +35,8 @@ export type HookEventCallback = (event: HookEvent) => void;
 export class HookEventMonitor {
 	private timer: number | null = null;
 	private readOffset: number = 0;
+	private latestLoggedAt = -Infinity;
+	private rewind?: { size: number; through: number };
 	private pollInFlight: boolean = false;
 	private partialLine: string = '';
 	private filePath: string | null = null;
@@ -59,12 +64,15 @@ export class HookEventMonitor {
 		this.stop();
 
 		this.filePath = filePath;
+		this.latestLoggedAt = -Infinity;
+		this.rewind = undefined;
 		this.readOffset = 0;
 		this.partialLine = '';
 
 		try {
 			const stats = fs.statSync(this.filePath);
 			this.readOffset = Math.max(0, stats.size);
+			if (this.readOffset) this.latestLoggedAt = Date.now();
 		} catch (error: unknown) {
 			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT' && this.debugLogging) {
 				console.debug('[TerminalAgentTabs] hook monitor init failed:', error);
@@ -97,8 +105,8 @@ export class HookEventMonitor {
 		if (options.maxGenerations !== undefined) this.maxGenerations = options.maxGenerations;
 	}
 
-	private async poll(): Promise<void> {
-		if (this.pollInFlight || !this.filePath) return;
+	async poll(): Promise<void> {
+		if (this.timer === null || this.pollInFlight || !this.filePath) return;
 		this.pollInFlight = true;
 		try {
 			const stats = await fs.promises.stat(this.filePath).catch((error: unknown) => {
@@ -106,6 +114,7 @@ export class HookEventMonitor {
 				throw error;
 			});
 			if (!stats) {
+				this.rewind = undefined;
 				this.readOffset = 0;
 				this.partialLine = '';
 				return;
@@ -117,11 +126,12 @@ export class HookEventMonitor {
 				return;
 			}
 
-			if (stats.size < this.readOffset) {
+			if (stats.size < (this.rewind?.size ?? this.readOffset)) {
+				this.rewind = stats.size ? { size: stats.size, through: this.latestLoggedAt } : undefined;
 				this.readOffset = 0;
 				this.partialLine = '';
 			}
-			const pendingBytes = stats.size - this.readOffset;
+			const pendingBytes = (this.rewind?.size ?? stats.size) - this.readOffset;
 			if (pendingBytes <= 0) return;
 
 			const maxReadBytes = 512 * 1024;
@@ -138,6 +148,7 @@ export class HookEventMonitor {
 				if (bytesRead > 0) {
 					this.readOffset += bytesRead;
 					this.consumeChunk(buffer.toString('utf8', 0, bytesRead));
+					if (this.readOffset === this.rewind?.size) this.rewind = undefined;
 				}
 			} finally {
 				await file.close();
@@ -160,6 +171,7 @@ export class HookEventMonitor {
 			if (this.debugLogging) {
 				console.debug('[TerminalAgentTabs] hook log rotation failed:', error);
 			}
+			return;
 		}
 		this.readOffset = 0;
 		this.partialLine = '';
@@ -183,6 +195,12 @@ export class HookEventMonitor {
 				console.debug('[TerminalAgentTabs] invalid hook event json:', line);
 			}
 			return;
+		}
+		// Only truncation can replay consumed lines. Ordinary appends can
+		// deliver distinct hooks out of order or in the same millisecond.
+		if (this.rewind && (event.loggedAtMs === undefined || event.loggedAtMs <= this.rewind.through)) return;
+		if (event.loggedAtMs !== undefined) {
+			this.latestLoggedAt = Math.max(this.latestLoggedAt, event.loggedAtMs);
 		}
 		this.callback(event);
 	}
@@ -229,28 +247,7 @@ export function parseHookLine(line: string): HookEvent | null {
 		(typeof payload.tat_session_id === 'string' && payload.tat_session_id.trim()) || undefined;
 	const agentSessionId =
 		(typeof payload.session_id === 'string' && payload.session_id.trim()) || undefined;
-	const rawNotificationType =
-		(typeof payload.notification_type === 'string' && payload.notification_type.trim()) || undefined;
-	const toolName =
-		(typeof payload.tool_name === 'string' && payload.tool_name.trim()) || undefined;
-
-	const { notificationType, notificationTitle, soundKind } =
-		classifyHookEvent(rawEventType, message);
-
-	return {
-		notificationType,
-		notificationTitle,
-		soundKind,
-		message,
-		source,
-		tatSessionId,
-		loggedAtMs,
-		agentSessionId,
-		rawNotificationType,
-		toolName,
-		lastAssistantMessage: rawEventType.toLowerCase() === 'stop' && typeof payload.last_assistant_message === 'string'
-			? payload.last_assistant_message : undefined
-	};
+	return parseAgentHook(payload, { tatSessionId, agentSessionId, loggedAtMs }, rawEventType, message, source);
 }
 
 /**
@@ -278,41 +275,4 @@ export function resolveHookSessionId(
 		if (matched) return matched;
 	}
 	return resolver.fallback();
-}
-
-/**
- * Classify a hook event using substring matching (cmux-style).
- */
-export function classifyHookEvent(eventType: string, message: string): {
-	notificationType: NotificationType;
-	notificationTitle: string;
-	soundKind: 'action' | 'complete' | 'event';
-} {
-	const lower = `${eventType} ${message}`.toLowerCase();
-
-	if (eventType.toLowerCase() === 'notification') {
-		return { notificationType: 'needs_input', notificationTitle: 'Needs Input', soundKind: 'action' };
-	}
-
-	if (eventType.toLowerCase() === 'stop') {
-		return { notificationType: 'task_complete', notificationTitle: 'Turn Complete', soundKind: 'complete' };
-	}
-
-	if (lower.includes('permission') || lower.includes('approve') || lower.includes('approval')) {
-		return { notificationType: 'action_needed', notificationTitle: 'Permission', soundKind: 'action' };
-	}
-
-	if (lower.includes('error') || lower.includes('failed') || lower.includes('exception')) {
-		return { notificationType: 'action_needed', notificationTitle: 'Error', soundKind: 'action' };
-	}
-
-	if (lower.includes('complet') || lower.includes('finish') || lower.includes('done') || lower.includes('success')) {
-		return { notificationType: 'task_complete', notificationTitle: 'Complete', soundKind: 'complete' };
-	}
-
-	if (lower.includes('idle') || lower.includes('wait') || lower.includes('input') || lower.includes('hitl') || lower.includes('humanloop')) {
-		return { notificationType: 'action_needed', notificationTitle: 'Waiting', soundKind: 'action' };
-	}
-
-	return { notificationType: 'agent_event', notificationTitle: 'Agent Event', soundKind: 'event' };
 }

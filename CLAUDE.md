@@ -19,8 +19,10 @@ src/
 ├── main.ts              # Plugin entry, commands, lifecycle
 ├── ClaudeSessionView.ts # Terminal tab view (xterm.js)
 ├── SessionManager.ts    # Session lifecycle & PTY management
+├── agents/              # Claude, Codex, Grok, agy and none definitions, rules and strategies
+├── ActivitySignals.ts   # Source priority and activity transitions
+├── TurnSettlement.ts    # Rendered screen timing for wait since=
 ├── AgentProfile.ts      # Agent kind, resume strategy, and conversation paths
-├── CodexSessionCapture.ts # Capture conversation IDs from Codex rollout metadata
 ├── SessionSidebarView.ts # Sidebar with sessions & notifications
 ├── NotificationStore.ts # In-memory notification state
 ├── HookEventMonitor.ts  # JSONL hook event polling & classification
@@ -69,23 +71,32 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 
 | File | What's tested |
 |------|--------------|
-| `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind, resume overrides, config directories and transcript paths |
+| `agents/rules.ts` | `AgentRules.test.ts` covers precedence, captured screens, hooks-off replay, prompt sampling and notification delay. |
+| `agents/hooks.ts`, `agents/resume.ts` | `AgentLaunch.test.ts` covers launch flags, environment isolation, hook routing, resume arguments and capture overrides. |
+| `TurnSettlement.ts`, `ActivitySignals.ts` | `TurnSettlement.test.ts` covers immediate title and Stop transitions, interrupts, redraw caps, newer prompts and teardown. |
+| `agents/AgyAgent.ts` | `AgyAgent.test.ts` covers hook installation and relay isolation, Stop reasons, approval and interruption screens, per-tab UUID persistence and 300-line `agy-transcript` replies. Public API and CLI tests cover required agy `resumeId`, readiness and submission. |
+| `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind including Grok and agy executables, paths, IDs and wrappers, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
-| `CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
+| `agents/CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
 | `OscParser.ts` | OSC sequence parsing, split-chunk buffering, reset, per-agent title activity |
 | `TerminalKeys.ts` | `TerminalKeys.test.ts` covers shortcut bytes, settings, platform, modifiers, IME and event phases |
 | `AgentReadiness.ts` | First idle title, output quiet period, redraw cap, startup spinners, blocked and Stop signals and unsupported kinds |
-| `CliCommands.ts` | Startup waits, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
+| `CliCommands.ts` | Startup waits, bounded screen quiet for `wait since=`, Stop grace period, delayed Stops and agent-driven waits, readiness guard and submission confirmation with fake clocks, `send` whitespace, key bytes, pacing, validation and control checks, `profiles` response, `reply` time filtering, errors and retries |
 | `AgentActivity.ts` | `AgentActivity.test.ts`: activity transitions; `CodexActivityReplay.test.ts`: sanitized recorded OSC titles through parsing and transitions |
-| `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers) |
-| `HookEventMonitor.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing |
+| `OutputMonitor.ts` | ANSI stripping, last-line tracking, pattern detection (fake timers), suppression of duplicate agent alerts |
+| `ManagedHooks.ts` | Grok and agy tests cover shared installation, preservation of unrelated hooks and tab-specific relay paths. ManagedHooks and SettingsMigration tests cover the default-on switch, disabled launches and existing files. |
+| `HookEventMonitor.ts`, `agents/ClaudeHooks.ts` | `classifyHookEvent()` — event classification and relay timestamp parsing. AgentRules tests cover failed rotation, startup and cursor replay after truncation |
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
-| `LastReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
-| `CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
-| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt`, copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `LastReply.ts`, `agents/CodexMessage.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
+| `agents/CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
+| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `none` and during startup screens, input footer for `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `agents/GrokAgent.ts` | `GrokAgent.test.ts` covers titles, UUID and workspace checks, managed hook isolation, relay routing, permission requests, silent cancellations and failures, 300-line and clipped answers. Grok uses `assign-id`, supports readiness, submission and Stop waits, and adds `grok-stop-hook` to `PublicReply.source`. |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
+| `StartupScreen.ts` | Rendered trust, consent, sign-in and announcement screens, wrapped text and false positives. CLI tests cover `confirmation_pending`, key access and readiness timeout `reason`. Public API tests cover the `startupScreen` guard before delayed Enter. |
+| `agents/CodexCompletion.ts` | Appended replies, resume history, split writes, turn aborts, quick turns during title fallback, forward reads across large appends, repeated polls and rewinds |
+| `SessionManager.ts` | `SessionSignals.test.ts` covers picker navigation, answers across resumed spinners, consecutive approvals, field edits below old approvals, brief composers after digit declines with and without Stop logging, startup, relay availability and delayed completion with mocked Obsidian and PTY dependencies. |
 
-Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.
+Tests live in `src/__tests__/`. Use manual UAT for views, plugin lifecycle and real terminal sessions.
 
 ## ESLint (Obsidian Community Plugin Validation)
 
@@ -118,6 +129,20 @@ test folder. They open real agent tabs and may create files under the root.
 ```sh
 python3 scripts/agent-check.py --vault <test-vault> --profile <cliId> --root <test-folder>
 ```
+
+The real end is the last screen change through the input box, confirmed by
+three seconds of quiet with `line 300` visible. The check ignores up to two
+non-empty footer rows below the input box and Claude’s right-aligned effort
+badge immediately above the composer. If no prompt matches below `line 300` near the bottom,
+it compares the entire screen. Visible cancel, interrupt, approval or trust prompts
+and running stop hooks prevent end confirmation. A later meaningful change restarts
+the quiet period. C3 still requires the first settled wait at or after the end.
+
+If the timed prompt send hangs, the check retries once in a fresh tab. C1 and
+K1 retain evidence from both attempts and fail if either fails. A second
+timeout skips S1, S2 and C3 because observation started late. A cleanup failure
+after all requested checks have results goes to stderr and sets exit status 1
+while preserving those results.
 
 The regular checks use `<test-folder>/work`. Use `--cwd` for an already trusted
 test folder. Fresh-folder confirmations are left unanswered. Use `--only K1,C1`

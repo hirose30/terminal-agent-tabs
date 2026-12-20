@@ -1,3 +1,10 @@
+import { agents } from '../agents';
+import { schedule } from '../Timer';
+import { OutputMonitor } from '../OutputMonitor';
+import { TurnSettlement } from '../TurnSettlement';
+import { applyActivity, screenActivity } from '../ActivitySignals';
+import { launchCapabilities } from '../agents/hooks';
+import { DEFAULT_SETTINGS } from '../types';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	CLI_COMMAND_PREFIX,
@@ -67,11 +74,17 @@ function fakeApi(sessions: PublicSessionInfo[] = [], overrides: Partial<Record<k
 
 function ctxOver(api: TerminalAgentTabsApi, start = Date.parse('2026-11-26T01:00:00.000Z')): CliContext & { clock: { t: number } } {
 	const clock = { t: start };
+	const screens = new Map<string, TurnSettlement>();
+	for (const session of api.listSessions()) {
+		const timing = agents[session.agentKind].settle;
+		if (timing) screens.set(session.sessionId, new TurnSettlement(timing));
+	}
 	return {
 		api,
 		clock,
+		settlement: id => screens.get(id),
 		agentSignalChangedAt: () => undefined,
-		replyMode: () => 'claude-stop-hook',
+		replySource: () => 'claude-stop-hook',
 		now: () => clock.t,
 		sleep: (ms) => {
 			clock.t += ms;
@@ -227,13 +240,13 @@ describe('handleSend', () => {
 			target.agentActivityChangedAt = new Date(ctx.clock.t).toISOString();
 		};
 		expect(parse(await handleWait(ctx, { id: 'child', since, timeout: '1000' }))).toEqual({
-			ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 2 * WAIT_POLL_MS,
+			ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 3 * WAIT_POLL_MS,
 		});
-		expect(polls).toBe(2);
+		expect(polls).toBe(3);
 	});
 
-	it('sends the unescaped text with Enter and returns sentAt', async () => {
-		const target = info();
+	it.each(['claude', 'grok', 'agy'] as const)('sends the unescaped text to %s with Enter and returns sentAt', async agentKind => {
+		const target = info({ agentKind });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
 		const sentAt = new Date(ctx.now()).toISOString();
@@ -395,7 +408,7 @@ describe('handleWait', () => {
 		const target = info({ agentActivity: 'blocked', agentKind: mode === 'codex-transcript' ? 'codex' : 'claude' });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		const blockedAt = ctx.now() - 1;
 		ctx.agentSignalChangedAt = () => blockedAt;
 		api.mocks.sendInput.mockImplementation((_id, key) => {
@@ -440,10 +453,10 @@ describe('handleWait', () => {
 			const hook = parseHookLine(JSON.stringify({
 				hook: 'Stop', tat_logged_at: sentMs - 100, last_assistant_message: 'previous answer',
 			}));
-			const stop = stopCompletion(hook?.lastAssistantMessage, hook?.loggedAtMs, ctx.now());
+			const stop = stopCompletion(hook?.lastAssistantMessage, hook?.loggedAtMs, ctx.now(), 'claude-stop-hook');
 			target.lastTurnEndedAt = stop.endedAt.toISOString();
 			ctx.api = fakeApi([target], { getLastReply: () => Promise.resolve(stop.reply) });
-			expect(stopCompletion('legacy', undefined, ctx.now()).endedAt.getTime()).toBe(ctx.now());
+			expect(stopCompletion('legacy', undefined, ctx.now(), 'claude-stop-hook').endedAt.getTime()).toBe(ctx.now());
 		};
 		const sent = await handleSend(ctx, { caller: 'parent', id: 'child', text: 'new task' });
 		expect(parse(sent)).toMatchObject({ error: { code: 'not_submitted' } });
@@ -454,17 +467,19 @@ describe('handleWait', () => {
 		});
 	});
 
-	it('waits through Claude idle for Stop, or settles on a new question', async () => {
-		const target = info();
+	it.each(['claude', 'grok'] as const)('waits through %s idle for Stop, or settles on a new question', async agentKind => {
+		const target = info({ agentKind });
 		const ctx = ctxOver(fakeApi([target]));
 		const start = ctx.now();
 		const params = { id: 'child', since: new Date(start).toISOString(), timeout: '0' };
+		ctx.replySource = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
 		ctx.agentSignalChangedAt = () => start + 1;
 		target.agentActivityChangedAt = new Date(start + 1).toISOString();
 		expect(parse(await handleWait(ctx, params)).settled).toBe(false);
-		ctx.replyMode = () => 'stop-disabled';
+		ctx.clock.t = start + 501;
+		ctx.replySource = () => 'stop-disabled';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
-		ctx.replyMode = () => 'claude-stop-hook';
+		ctx.replySource = () => agentKind === 'grok' ? 'grok-stop-hook' : 'claude-stop-hook';
 		target.agentActivity = 'blocked';
 		expect(parse(await handleWait(ctx, params)).settled).toBe(true);
 		ctx.agentSignalChangedAt = () => start;
@@ -473,16 +488,16 @@ describe('handleWait', () => {
 		const advance = ctx.sleep;
 		ctx.sleep = async ms => {
 			await advance(ms);
-			if (ctx.now() - start >= 1068) target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
+			if (!target.lastTurnEndedAt && ctx.now() - start >= 1068) target.lastTurnEndedAt = new Date(ctx.now()).toISOString();
 		};
-		expect(parse(await handleWait(ctx, { ...params, timeout: '2000' }))).toMatchObject({ settled: true, waitedMs: 1250 });
+		expect(parse(await handleWait(ctx, { ...params, timeout: '2000' }))).toMatchObject({ settled: true, waitedMs: agentKind === 'grok' ? 1250 : 1000 });
 	});
 
 	it('settles once the agent changes state after since', async () => {
 		const target = info({ agentKind: 'codex', agentActivity: 'working', agentActivityChangedAt: '2026-11-26T01:00:01.000Z' });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
-		ctx.replyMode = () => 'codex-transcript';
+		ctx.replySource = () => 'codex-transcript';
 		ctx.agentSignalChangedAt = () => Date.parse(target.agentActivityChangedAt ?? '');
 		const advance = ctx.sleep;
 		let polls = 0;
@@ -490,12 +505,12 @@ describe('handleWait', () => {
 			polls++;
 			if (polls === 3) {
 				target.agentActivity = 'idle';
-				target.agentActivityChangedAt = '2026-11-26T01:00:05.000Z';
+				target.agentActivityChangedAt = new Date(ctx.now() + ms).toISOString();
 			}
 			return advance(ms);
 		};
 		const out = parse(await handleWait(ctx, { id: 'child', since: '2026-11-26T01:00:00.000Z' }));
-		expect(out).toEqual({ ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 3 * WAIT_POLL_MS });
+		expect(out).toEqual({ ok: true, sessionId: 'child', settled: true, agentActivity: 'idle', waitedMs: 4 * WAIT_POLL_MS });
 	});
 
 	it('returns settled:false at the timeout', async () => {
@@ -590,12 +605,44 @@ describe('registerCliCommands', () => {
 describe('startup and submission', () => {
 	const send = { caller: 'parent', id: 'child', text: 'task' };
 
-	it.each(['claude', 'codex'] as const)('gates a custom %s profile unless forced', async agentKind => {
+	it.each(['claude', 'codex', 'grok', 'agy'] as const)('gates a custom %s profile unless forced', async agentKind => {
 		const api = fakeApi([info({ agentKind, cliId: 'custom', agentReadyAt: null })]);
 		const ctx = ctxOver(api);
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: false, error: { code: 'not_ready' } });
 		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
 		expect(parse(await handleSend(ctx, { ...send, force: 'true', noenter: 'true' }))).toMatchObject({ ok: true, submitted: null });
+	});
+
+	it.each(['none', 'codex', 'claude', 'grok', 'agy'] as const)('holds %s startup and refuses even forced text', async agentKind => {
+		const reason = 'Confirmation: folder trust';
+		const target = info({ agentKind, startupScreen: reason, agentActivity: 'blocked', agentReadyAt: null });
+		const api = fakeApi([target]);
+		const ctx = ctxOver(api);
+		const start = ctx.now();
+		expect(parse(await handleNew(ctx, { caller: 'parent', ready: 'true', timeout: '500' })))
+			.toMatchObject({ ready: false, reason });
+		expect(ctx.now() - start).toBe(500);
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready', timeout: '50' })))
+			.toMatchObject({ settled: false, reason, waitedMs: 50 });
+		for (const params of [send, { ...send, force: 'true', noenter: 'true' }]) {
+			expect(parse(await handleSend(ctx, params))).toMatchObject({ error: { code: 'confirmation_pending', message: reason } });
+		}
+		expect(api.mocks.sendMessage).not.toHaveBeenCalled();
+		expect(api.mocks.sendInput).not.toHaveBeenCalled();
+	});
+
+	it('allows Esc for a blocked announcement and observes readiness after dismissal', async () => {
+		const target = info({ startupScreen: 'Announcement: Your 2026 Codex Recap', agentActivity: 'blocked', agentReadyAt: null });
+		const ctx = ctxOver(fakeApi([target]));
+		expect(parse(await handleSend(ctx, { caller: 'parent', id: 'child', key: 'esc' }))).toMatchObject({ ok: true });
+		const advance = ctx.sleep;
+		ctx.sleep = async ms => {
+			await advance(ms);
+			delete target.startupScreen;
+			target.agentActivity = 'idle';
+			target.agentReadyAt = new Date(ctx.now()).toISOString();
+		};
+		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toMatchObject({ settled: true });
 	});
 
 	it('does not confirm equal timestamps or retry the text', async () => {
@@ -611,8 +658,8 @@ describe('startup and submission', () => {
 		expect(api.mocks.sendMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it('skips readiness and confirmation for other kinds', async () => {
-		const ctx = ctxOver(fakeApi([info({ agentKind: 'none', agentReadyAt: null })]));
+	it.each(['none'] as const)('skips readiness and confirmation for %s', async agentKind => {
+		const ctx = ctxOver(fakeApi([info({ agentKind, agentReadyAt: null })]));
 		const start = ctx.now();
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: true, submitted: null });
 		expect(parse(await handleWait(ctx, { id: 'child', until: 'ready' }))).toMatchObject({ ok: false, error: { code: 'ready_unknown' } });
@@ -697,7 +744,7 @@ describe('handleReply', () => {
 	});
 	it.each(['unsupported', 'stop-disabled'] as const)('suggests read for %s', async mode => {
 		const ctx = ctxOver(fakeApi([info()]));
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		expect(await handleReply(ctx, { id })).toMatch(/reply_unavailable.*read/);
 	});
 	it('rejects invalid dates and excludes equal or older replies', async () => {
@@ -707,21 +754,108 @@ describe('handleReply', () => {
 			expect(await handleReply(ctx, { id, since: time })).toContain('no_new_reply');
 		}
 	});
-	it.each(['claude-stop-hook', 'codex-transcript'] as const)('retries idle %s until a newer completion arrives', async mode => {
+	it.each(['claude-stop-hook', 'codex-transcript', 'grok-stop-hook', 'agy-transcript'] as const)('retries idle %s until a newer completion arrives', async mode => {
 		const fresh = { ...reply, source: mode, endedAt: '2026-11-26T01:00:00.001Z', truncated: true };
 		const getLastReply = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(reply).mockResolvedValue(fresh);
 		const ctx = ctxOver(fakeApi([info()], { getLastReply }));
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		expect(parse(await handleReply(ctx, { id, since }))).toMatchObject({ ok: true, ...fresh });
 		expect(getLastReply).toHaveBeenCalledTimes(3);
 	});
 	it.each(['claude-stop-hook', 'codex-transcript'] as const)('bounds the first %s completion race and skips retries without since', async mode => {
 		const ctx = ctxOver(fakeApi([info()]));
-		ctx.replyMode = () => mode;
+		ctx.replySource = () => mode;
 		const start = ctx.now();
 		expect(await handleReply(ctx, { id })).toContain('no_reply');
 		expect(ctx.now()).toBe(start);
 		expect(await handleReply(ctx, { id, since })).toContain('no_new_reply');
 		expect(ctx.now() - start).toBe(2000);
 	});
+});
+
+it.each(['grok', 'agy'] as const)('skips Stop grace and rejects reply for hooks-off %s', async agentKind => {
+	const ctx = ctxOver(fakeApi([info({ agentKind, agentActivity: 'idle' })]));
+	const caps = launchCapabilities(agentKind, { ...DEFAULT_SETTINGS, installManagedHooks: false });
+	ctx.replySource = () => caps.reply;
+	ctx.capabilities = () => caps;
+	const idle = ctx.now();
+	ctx.agentSignalChangedAt = () => idle;
+	const params = { id: 'child', since: new Date(ctx.now() - 1).toISOString(), timeout: '0' };
+	expect(parse(await handleWait(ctx, params)).settled).toBe(false);
+	ctx.clock.t += agents[agentKind].settle!.settleMs;
+	expect(parse(await handleWait(ctx, params))).toMatchObject({ settled: true, waitedMs: 0 });
+	expect(parse(await handleReply(ctx, params))).toMatchObject({ error: { code: 'reply_unavailable' } });
+});
+
+it('confirms and settles a hooks-off agy turn entirely between samples', async () => {
+	const monitor = new OutputMonitor();
+	vi.useFakeTimers();
+	try {
+		const target = info({ agentKind: 'agy', agentActivityChangedAt: null });
+		const caps = launchCapabilities('agy', DEFAULT_SETTINGS, false);
+		const session = { agentKind: 'agy', status: 'running', capabilities: caps, agentActivity: 'unknown',
+			settlement: new TurnSettlement({ settleMs: 250, maxSettleMs: 1500 }) } as import('../types').Session;
+		monitor.onEvent((_id, event) => {
+			const signal = screenActivity(session, event);
+			if (signal) applyActivity(session, signal, {}, caps.reply, () => {
+				target.agentActivity = session.agentActivity;
+				target.agentActivityChangedAt = new Date().toISOString();
+			});
+		});
+		const draw = (footer: string) => {
+			const text = '────\n>\n────\n' + footer;
+			monitor.feed('child', 'draw', { profile: 'agy', hooks: false, getVisibleText: () => text });
+			monitor.sample('child', text);
+		};
+		draw('? for shortcuts');
+		vi.advanceTimersByTime(250);
+		const ctx = ctxOver(fakeApi([target]), Date.now());
+		ctx.now = Date.now;
+		ctx.settlement = () => session.settlement;
+		ctx.sleep = ms => { vi.advanceTimersByTime(ms); return Promise.resolve(); };
+		ctx.replySource = () => caps.reply;
+		ctx.agentSignalChangedAt = () => session.agentSignalChangedAtMs;
+		vi.advanceTimersByTime(10);
+		schedule(() => draw('esc to cancel'), 20);
+		schedule(() => draw('? for shortcuts'), 60);
+		const send = parse(await handleSend(ctx, { id: 'child', caller: 'parent', text: 'quick' }));
+		expect(send.submitted).toBe(true);
+		expect(parse(await handleWait(ctx, { id: 'child', since: String(send.sentAt), timeout: '1000' })))
+			.toMatchObject({ settled: true, agentActivity: 'idle' });
+	} finally {
+		monitor.destroy();
+		vi.useRealTimers();
+	}
+});
+
+it.each(['claude', 'grok', 'agy', 'codex'] as const)('uses the %s screen across zero-timeout wait probes', async agentKind => {
+	vi.useFakeTimers();
+	try {
+		const end = Date.now();
+		const target = info({ agentKind, lastTurnEndedAt: new Date(end).toISOString() });
+		const ctx = ctxOver(fakeApi([target]), end);
+		ctx.now = Date.now;
+		const params = { id: 'child', timeout: '0', since: new Date(end - 1).toISOString() };
+		const probe = async () => parse(await handleWait(ctx, params)).settled;
+		const { settleMs, maxSettleMs } = agents[agentKind].settle!;
+		expect(parse(await handleWait(ctx, { id: 'child', timeout: '0' })).settled).toBe(true);
+		expect(await probe()).toBe(false);
+		vi.advanceTimersByTime(settleMs - 1);
+		ctx.settlement('child')!.render('answer');
+		vi.advanceTimersByTime(settleMs - 1);
+		expect(await probe()).toBe(false);
+		target.title = 'New summary';
+		ctx.settlement('child')!.render('answer');
+		vi.advanceTimersByTime(1);
+		expect(await probe()).toBe(true);
+		vi.setSystemTime(end + maxSettleMs - 1);
+		ctx.settlement('child')!.render('redraw');
+		expect(await probe()).toBe(false);
+		vi.advanceTimersByTime(1);
+		expect(await probe()).toBe(true);
+		target.agentActivity = 'working';
+		expect(await probe()).toBe(false);
+	} finally {
+		vi.useRealTimers();
+	}
 });

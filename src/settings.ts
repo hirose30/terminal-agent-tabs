@@ -1,5 +1,7 @@
+import { conversationSearchDir } from './agents/resume';
+import { agents, agentLabels } from './agents';
 import * as os from 'os';
-import { conversationSearchDir, resolveAgentKind, shouldShowResumeWarning } from './AgentProfile';
+import { resolveAgentKind, shouldShowResumeWarning, supportsConfigDir } from './AgentProfile';
 import type { AgentKind } from './types';
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type ClaudeCodeTabsPlugin from './main';
@@ -141,9 +143,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 				.setName('Agent kind')
 				.addDropdown((dropdown) => dropdown
 					.addOption('auto', 'Auto detect')
-					.addOption('claude', 'Claude')
-					.addOption('codex', 'Codex')
-					.addOption('none', 'Neither')
+					.addOptions(agentLabels)
 					.setValue(profile.agentKind ?? 'auto')
 					.onChange(async (value) => {
 						profile.agentKind = value as AgentKind;
@@ -154,18 +154,18 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 			const configDirContainer = containerEl.createDiv();
 			const renderAgentSettings = () => {
 				const kind = resolveAgentKind(profile);
-				const label = { claude: 'Claude', codex: 'Codex', none: 'Neither' }[kind];
-				const description = 'Controls conversation resume, Claude hooks, and screen detection.';
+				const label = agentLabels[kind];
+				const description = 'Controls conversation resume, agent hooks, and screen detection.';
 				agentSetting.setDesc((profile.agentKind ?? 'auto') === 'auto'
 					? `Auto detect: ${label}. ${description}` : description);
 				resumeWarning.toggleClass('is-hidden', !shouldShowResumeWarning(profile));
 
 				configDirContainer.empty();
-				if (kind === 'none') return;
+				if (!supportsConfigDir(kind)) return;
 				const configSetting = new Setting(configDirContainer)
 					.setName('Configuration directory')
 					.addText((text) => text
-						.setPlaceholder(kind === 'claude' ? '~/.claude' : '~/.codex')
+						.setPlaceholder('~/' + agents[kind].config?.directory)
 						.setValue(profile.configDir ?? '')
 						.onChange(async (value) => {
 							profile.configDir = value.trim() || undefined;
@@ -205,7 +205,7 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 
 			const resumeWarning = containerEl.createDiv({
 				cls: 'tat-resume-warning',
-				text: 'Resume only passes the resume args, so it cannot return to a specific conversation. If this command runs Claude Code or Codex, choose that agent kind.'
+				text: agents.none.warning
 			});
 			renderAgentSettings();
 
@@ -376,6 +376,16 @@ export class ClaudeCodeTabsSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl).setName('Agent hook notifications').setHeading();
+
+		new Setting(containerEl)
+			.setName('Install managed hooks')
+			.setDesc('Write ~/.grok/hooks/terminal-agent-tabs.json on Grok launch and add the terminal-agent-tabs entry to ~/.gemini/config/hooks.json on agy launch. The hook command runs only inside TAT tabs. Turn off to leave files untouched. New Grok and agy tabs use titles and screens for activity, without replies, completion alerts or new conversation ID capture.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.installManagedHooks)
+				.onChange(async value => {
+					this.plugin.settings.installManagedHooks = value;
+					await this.plugin.saveSettings();
+				}));
 
 		new Setting(containerEl)
 			.setName('Enable hook notifications')

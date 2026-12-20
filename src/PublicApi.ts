@@ -1,7 +1,7 @@
 import { readyAt } from './AgentReadiness';
 import type { ResolvedAgentKind } from './AgentProfile';
 import type { ResumeStrategy, Session } from './types';
-import { isSafeCliSessionId, isSafeResumeKey } from './PersistedSessionState';
+import { explicitResume, type StoredIds } from './agents/ids';
 import { isBlockedClearingInput } from './AgentActivity';
 
 /**
@@ -27,7 +27,7 @@ export const VAULT_ENV_VAR = 'TAT_VAULT';
 export interface PublicProfileInfo {
 	id: string;
 	name: string;
-	agentKind: 'claude' | 'codex' | 'none';
+	agentKind: ResolvedAgentKind;
 	isDefault: boolean;
 	supportsResume: boolean;
 }
@@ -55,7 +55,7 @@ export interface PublicSessionInfo {
 	/** ISO 8601 time of the last agentActivity change, or null if it never changed. */
 	agentActivityChangedAt: string | null;
 	/**
-	 * ISO 8601 time the agent last reported finishing a turn (Claude Code's Stop
+	 * ISO 8601 time the agent last reported finishing a turn (Claude Code or Grok Stop
 	 * hook), or null. Set even when agentActivity did not change, e.g. a reply so
 	 * quick that 'working' was never observed.
 	 */
@@ -74,6 +74,8 @@ export interface PublicSessionInfo {
 	 * opened, and for API tabs opened without a name. Not kept across restarts.
 	 */
 	openedBy: string | null;
+	// Present only while a recognized announcement or confirmation covers the input.
+	startupScreen?: string;
 }
 
 /** Longest `openedBy` name accepted. */
@@ -83,7 +85,7 @@ export interface PublicReply {
 	text: string;
 	/** ISO 8601 completion time. */
 	endedAt: string;
-	source: 'claude-stop-hook' | 'codex-transcript';
+	source: 'claude-stop-hook' | 'codex-transcript' | 'grok-stop-hook' | 'agy-transcript';
 	truncated?: true;
 }
 
@@ -110,7 +112,7 @@ export interface CreateSessionOptions {
 	/** 'new' (default) always starts a fresh conversation; 'resume' continues an earlier one. */
 	startMode?: 'new' | 'resume';
 	/**
-	 * Conversation to resume (only with startMode 'resume'). Required for Claude
+	 * Conversation to resume (only with startMode 'resume'). Required for Claude and Grok
 	 * (its session id); optional for Codex (omit to resume the latest in cwd).
 	 */
 	resumeId?: string;
@@ -145,7 +147,7 @@ export interface TerminalAgentTabsApi {
 	 * Type `text` into the session and then press Enter as a separate keystroke,
 	 * so agent TUIs that treat a fast multi-character write as a paste still
 	 * submit it. Resolves false (and writes nothing) when the session is unknown
-	 * or no longer accepts input.
+	 * or no longer accepts input. A startup screen stops the next write, even mid-paste.
 	 */
 	sendMessage(sessionId: string, text: string): Promise<boolean>;
 	/**
@@ -180,19 +182,15 @@ export interface CreateSessionContext {
 	profiles: CreateSessionProfileInfo[];
 	isAbsolutePath(p: string): boolean;
 	directoryExists(p: string): boolean;
-	claudeTranscriptExists(cwd: string, sessionId: string, cliId: string): boolean;
+	conversationExists(cwd: string, sessionId: string, cliId: string): boolean;
 }
 
 /** Validated createSession request, ready to hand to the tab-opening code. */
-export interface ResolvedCreateSession {
+export interface ResolvedCreateSession extends StoredIds {
 	cliId: string;
 	cwd: string;
 	additionalArgs: string[];
 	startMode: 'new' | 'resume';
-	/** Claude (assign-id) conversation id to resume. */
-	resumeKey?: string;
-	/** Codex (continue-latest) session id to resume; absent = latest in cwd. */
-	codexSessionId?: string;
 	background: boolean;
 	openedBy: string | null;
 }
@@ -266,32 +264,7 @@ export function resolveCreateSessionOptions(raw: unknown, ctx: CreateSessionCont
 		return resolved;
 	}
 
-	if (profile.resumeStrategy === 'assign-id') {
-		if (resumeId === undefined) {
-			throw new Error(`createSession: resuming "${cliId}" requires resumeId (the conversation's session id)`);
-		}
-		if (!isSafeResumeKey(resumeId)) {
-			throw new Error('createSession: resumeId contains unsupported characters');
-		}
-		if (!ctx.claudeTranscriptExists(cwd, resumeId, cliId)) {
-			throw new Error(`createSession: no conversation ${resumeId} found for cwd ${cwd}`);
-		}
-		resolved.resumeKey = resumeId;
-	} else if (profile.resumeStrategy === 'continue-latest') {
-		if (resumeId !== undefined) {
-			if (!isSafeCliSessionId(resumeId)) {
-				throw new Error('createSession: resumeId contains unsupported characters');
-			}
-			resolved.codexSessionId = resumeId;
-		}
-	} else {
-		if (!profile.supportsResume) {
-			throw new Error(`createSession: "${cliId}" does not support resume`);
-		}
-		if (resumeId !== undefined) {
-			throw new Error(`createSession: "${cliId}" cannot resume a specific conversation; omit resumeId`);
-		}
-	}
+	Object.assign(resolved, explicitResume(profile, resumeId, cwd, cliId, ctx));
 	return resolved;
 }
 
@@ -330,7 +303,8 @@ export function toPublicSessionInfo(session: Session, openedBy: string | null = 
 		cliId: session.cliId,
 		status: session.status,
 		agentKind: session.agentKind,
-		agentReadyAt: readyAt(session.agentKind, session.readiness, Date.now()),
+		...(session.startupScreen && { startupScreen: session.startupScreen }),
+		agentReadyAt: session.startupScreen ? null : readyAt(session.agentKind, session.readiness, Date.now()),
 		agentActivity: session.agentActivity,
 		agentActivityChangedAt: session.agentActivityChangedAt ? session.agentActivityChangedAt.toISOString() : null,
 		lastTurnEndedAt: session.lastTurnEndedAt ? session.lastTurnEndedAt.toISOString() : null,
@@ -396,9 +370,9 @@ export function createPublicApi(deps: PublicApiDeps): TerminalAgentTabsApi {
 			requireString('sendMessage', 'sessionId', sessionId);
 			requireString('sendMessage', 'text', text);
 			if (!text) throw new Error('sendMessage: text must not be empty');
-			if (!writeInput(sessionId, text)) return false;
+			if (deps.getSession(sessionId)?.startupScreen || !writeInput(sessionId, text)) return false;
 			await deps.delay(SUBMIT_DELAY_MS);
-			return writeInput(sessionId, '\r');
+			return !deps.getSession(sessionId)?.startupScreen && writeInput(sessionId, '\r');
 		},
 		getLastReply: async (sessionId: string): Promise<PublicReply | null> => {
 			requireString('getLastReply', 'sessionId', sessionId);

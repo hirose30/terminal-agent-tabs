@@ -1,4 +1,6 @@
-import type { ReplyMode } from './LastReply';
+import type { TurnSettlement } from './TurnSettlement';
+import { supportsReadiness } from './AgentReadiness';
+import { isStopMode, type ReplyMode } from './LastReply';
 import type { CliData, CliFlags, CliHandler } from 'obsidian';
 import {
 	MAX_OPENED_BY_LENGTH,
@@ -59,8 +61,10 @@ export class CliInputError extends Error {
 
 export interface CliContext {
 	api: TerminalAgentTabsApi;
+	settlement: (id: string) => TurnSettlement | undefined;
 	agentSignalChangedAt: (id: string) => number | undefined;
-	replyMode: (id: string) => ReplyMode;
+	capabilities?: (id: string) => import('./agents/hooks').Capabilities | undefined;
+	replySource: (id: string) => ReplyMode;
 	now: () => number;
 	sleep: (ms: number) => Promise<void>;
 }
@@ -148,20 +152,27 @@ export function checkControl(
 	return null;
 }
 
+function supports(ctx: CliContext, session: PublicSessionInfo, feature: 'readiness' | 'submission' = 'readiness') {
+	return ctx.capabilities?.(session.sessionId)?.[feature] ?? supportsReadiness(session.agentKind);
+}
+
 export function isWaitSettled(
 	target: PublicSessionInfo,
 	sinceMs: number | undefined,
 	mode: ReplyMode,
 	agentChangedMs: number | undefined,
 	now: number,
+	screen?: TurnSettlement,
 ): boolean {
 	if (target.agentActivity === 'working') return false;
 	if (sinceMs === undefined) return true;
-	if (target.lastTurnEndedAt && Date.parse(target.lastTurnEndedAt) > sinceMs) return true;
-	if (agentChangedMs === undefined || agentChangedMs <= sinceMs) return false;
-	if (mode !== 'claude-stop-hook' || target.agentActivity === 'blocked') return true;
+	const stop = target.lastTurnEndedAt ? Date.parse(target.lastTurnEndedAt) : -Infinity;
+	const end = Math.max(stop, agentChangedMs ?? -Infinity);
+	if (end <= sinceMs) return false;
+	if (target.agentActivity === 'blocked') return true;
 	// Interrupted turns and some slash commands go idle without a Stop.
-	return target.agentActivity === 'idle' && now - agentChangedMs >= STOP_GRACE_MS;
+	if (isStopMode(mode) && stop <= sinceMs && now - end < STOP_GRACE_MS) return false;
+	return screen?.settled(end, now) ?? true;
 }
 
 function hasActivityAfter(target: PublicSessionInfo, sinceMs: number): boolean {
@@ -175,8 +186,8 @@ async function waitForReady(ctx: CliContext, id: string, timeout: number) {
 		const session = findSession(ctx.api, id);
 		if (!session) return null;
 		const waitedMs = ctx.now() - start;
-		const ready = session.agentReadyAt !== null && session.agentActivity !== 'working';
-		if (ready || session.agentKind === 'none' || waitedMs >= timeout) return { session, ready, waitedMs };
+		const ready = !session.startupScreen && session.agentReadyAt !== null && session.agentActivity !== 'working';
+		if (ready || (!session.startupScreen && !supports(ctx, session)) || waitedMs >= timeout) return { session, ready, waitedMs };
 		await ctx.sleep(Math.min(WAIT_POLL_MS, timeout - waitedMs));
 	}
 }
@@ -215,7 +226,7 @@ export async function handleNew(ctx: CliContext, params: CliData): Promise<strin
 	if (!ready) return cliOk({ session });
 	const result = await waitForReady(ctx, session.sessionId, timeout ?? NEW_READY_TIMEOUT_MS);
 	if (!result) return cliError('not_found', 'the new tab exited before it was ready');
-	return cliOk({ session: result.session, ready: result.ready });
+	return cliOk({ session: result.session, ready: result.ready, reason: result.session.startupScreen });
 }
 
 const KEY_INPUT = new Map<string, string>([
@@ -268,7 +279,11 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 	const force = boolFlag(params, 'force');
 	const refusal = checkControl(caller, target, { force, refuseWhileWorking: true });
 	if (refusal) return cliError(refusal.code, refusal.message);
-	if (!force && target && target.agentKind !== 'none' && target.agentReadyAt === null) {
+	if (target?.startupScreen) {
+		if (keys) return sendKeys(ctx, id, keys);
+		return cliError('confirmation_pending', target.startupScreen);
+	}
+	if (!force && target && supports(ctx, target) && target.agentReadyAt === null) {
 		return cliError('not_ready', 'the agent is still starting; wait until=ready first');
 	}
 	if (keys) return sendKeys(ctx, id, keys);
@@ -278,8 +293,12 @@ export async function handleSend(ctx: CliContext, params: CliData): Promise<stri
 		: await ctx.api.sendMessage(id, text);
 	const sentMs = ctx.now();
 	const sentAt = new Date(sentMs).toISOString();
-	if (!sent) return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
-	const submitted = noenter || target?.agentKind === 'none' ? null : await confirmSubmission(ctx, id, sentMs);
+	if (!sent) {
+		const screen = findSession(ctx.api, id)?.startupScreen;
+		if (screen) return cliError('confirmation_pending', screen);
+		return cliError('not_accepting_input', 'the tab is not accepting input (exited?)');
+	}
+	const submitted = noenter || !target || !supports(ctx, target, 'submission') ? null : await confirmSubmission(ctx, id, sentMs);
 	if (submitted === false) {
 		return cliError('not_submitted', 'the text may still be in the input box; read the screen and, if needed, press Enter with send key=enter instead of sending the text again');
 	}
@@ -310,9 +329,9 @@ export async function handleReply(ctx: CliContext, params: CliData): Promise<str
 	const deadline = ctx.now() + 2000;
 	for (;;) {
 		if (!findSession(ctx.api, id)) return cliError('not_found', 'no open tab with that id');
-		const mode = ctx.replyMode(id);
-		if (mode === 'unsupported') return cliError('reply_unavailable', 'only Claude Code and Codex report replies; try read');
-		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Claude Code Stop logging is disabled for this tab; try read');
+		const mode = ctx.replySource(id);
+		if (mode === 'unsupported') return cliError('reply_unavailable', 'this tab does not report replies. Try read');
+		if (mode === 'stop-disabled') return cliError('reply_unavailable', 'Stop logging is disabled for this tab; try read');
 		const reply = await ctx.api.getLastReply(id);
 		const target = findSession(ctx.api, id);
 		if (!target) return cliError('not_found', 'no open tab with that id');
@@ -343,8 +362,8 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 		const result = await waitForReady(ctx, id, timeout);
 		if (!result) return cliError('not_found', 'no open tab with that id (it may have exited)');
 		const { session, ready, waitedMs } = result;
-		if (session.agentKind === 'none') return cliError('ready_unknown', 'this tab does not report agent readiness');
-		return cliOk({ sessionId: id, settled: ready, agentActivity: session.agentActivity, waitedMs });
+		if (!session.startupScreen && !supports(ctx, session)) return cliError('ready_unknown', 'this tab does not report agent readiness');
+		return cliOk({ sessionId: id, settled: ready, reason: session.startupScreen, agentActivity: session.agentActivity, waitedMs });
 	}
 	const startedAt = ctx.now();
 	for (;;) {
@@ -354,7 +373,7 @@ export async function handleWait(ctx: CliContext, params: CliData): Promise<stri
 			return cliError('activity_unknown', 'this tab does not report agent activity (plain shell, or an agent TAT cannot track yet)');
 		}
 		const waitedMs = ctx.now() - startedAt;
-		if (isWaitSettled(target, sinceMs, ctx.replyMode(id), ctx.agentSignalChangedAt(id), ctx.now())) {
+		if (isWaitSettled(target, sinceMs, ctx.replySource(id), ctx.agentSignalChangedAt(id), ctx.now(), ctx.settlement(id))) {
 			return cliOk({ sessionId: id, settled: true, agentActivity: target.agentActivity, waitedMs });
 		}
 		if (waitedMs >= timeout) {

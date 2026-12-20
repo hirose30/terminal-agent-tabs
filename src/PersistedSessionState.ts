@@ -11,36 +11,17 @@
  * This module is pure (no Obsidian API) so it can be unit-tested directly.
  */
 
+import { readIds, storedIds, isSafeResumeKey, type StoredIds } from './agents/ids';
+export { isSafeCliSessionId, isSafeResumeKey } from './agents/ids';
 import type { TabLaunchConfig } from './types';
 
 export const PERSISTED_SESSION_STATE_VERSION = 1;
 
-/**
- * A resumeKey is used both as a CLI session id and as a scrollback filename, so it must be a
- * strict filename-safe token (our generated values are UUIDs). Rejects path-traversal / unsafe text.
- */
-export function isSafeResumeKey(value: unknown): value is string {
-	return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
-}
-
-/** Codex session ids are passed as CLI arguments, not used as filenames. */
-export function isSafeCliSessionId(value: unknown): value is string {
-	return typeof value === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(value);
-}
-
-export interface PersistedSessionState {
+export interface PersistedSessionState extends StoredIds {
 	v: typeof PERSISTED_SESSION_STATE_VERSION;
 	cliId: string;
 	cwd: string;
 	additionalArgs: string[];
-	/** Tier1 resume key (e.g. Claude's --session-id uuid). Absent for strategies that don't need one. */
-	resumeKey?: string;
-	/**
-	 * Tier1 (Codex) captured session id. Codex assigns its own id, so we record the one this
-	 * tab's session created and resume it by id (`codex resume <id>`) instead of `--last` —
-	 * otherwise two codex tabs in the same cwd would both grab the most-recent session.
-	 */
-	codexSessionId?: string;
 }
 
 /** Build a serializable persisted-state object from the live launch config + cwd. */
@@ -48,7 +29,8 @@ export function buildPersistedSessionState(
 	launchConfig: Pick<TabLaunchConfig, 'cliId' | 'additionalArgs'>,
 	cwd: string,
 	resumeKey?: string,
-	codexSessionId?: string
+	agentId?: string,
+	conversationId?: string
 ): PersistedSessionState {
 	const state: PersistedSessionState = {
 		v: PERSISTED_SESSION_STATE_VERSION,
@@ -62,10 +44,7 @@ export function buildPersistedSessionState(
 	if (isSafeResumeKey(trimmedKey)) {
 		state.resumeKey = trimmedKey;
 	}
-	const trimmedCodex = codexSessionId?.trim();
-	if (isSafeCliSessionId(trimmedCodex)) {
-		state.codexSessionId = trimmedCodex;
-	}
+	Object.assign(state, storedIds(agentId, conversationId));
 	return state;
 }
 
@@ -96,9 +75,6 @@ export function parsePersistedSessionState(raw: unknown): PersistedSessionState 
 	if (isSafeResumeKey(rk)) {
 		result.resumeKey = rk;
 	}
-	const cs = typeof obj.codexSessionId === 'string' ? obj.codexSessionId.trim() : '';
-	if (isSafeCliSessionId(cs)) {
-		result.codexSessionId = cs;
-	}
+	Object.assign(result, readIds(obj));
 	return result;
 }

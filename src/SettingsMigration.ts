@@ -3,7 +3,7 @@
  * Handles conversion from old settings shapes (pre-v0.3) to current CliProfile format.
  */
 
-import type { CliProfile, ResumeStrategy } from './types';
+import { DEFAULT_SETTINGS, type CliProfile, type ResumeStrategy } from './types';
 import { normalizeCliId } from './utils';
 
 export interface LegacySettingsShape {
@@ -19,6 +19,7 @@ export interface LegacySettingsShape {
 	enableWebglRenderer?: boolean;
 	enableOsc52ClipboardSync?: boolean;
 	enableShellCwdTracking?: boolean;
+	installManagedHooks?: unknown;
 	enableHookNotifications?: boolean;
 	enableHookNotificationSound?: boolean;
 	hookEventsFilePath?: string;
@@ -34,6 +35,11 @@ export interface LegacySettingsShape {
 	terminalThemeName?: string;
 	/** Raw persisted density; legacy 'detailed' is migrated in loadSettings. */
 	sessionListDensity?: string;
+}
+
+export function migrateHookInstallation(loaded: LegacySettingsShape): boolean {
+	return typeof loaded.installManagedHooks === 'boolean'
+		? loaded.installManagedHooks : DEFAULT_SETTINGS.installManagedHooks;
 }
 
 function dedupeProfiles(profiles: CliProfile[]): CliProfile[] {
@@ -81,7 +87,7 @@ function parseAgentFields(obj: Record<string, unknown>): Pick<CliProfile, 'agent
 	const kind = obj.agentKind;
 	const configDir = typeof obj.configDir === 'string' ? obj.configDir.trim() : '';
 	return {
-		...(kind === 'auto' || kind === 'claude' || kind === 'codex' || kind === 'none' ? { agentKind: kind } : {}),
+		...(kind === 'auto' || kind === 'claude' || kind === 'codex' || kind === 'none' || kind === 'grok' || kind === 'agy' ? { agentKind: kind } : {}),
 		...(configDir ? { configDir } : {})
 	};
 }
