@@ -118,13 +118,13 @@ describe('toPublicSessionInfo', () => {
 		]);
 	});
 
-	it('exposes the first ready time for a custom agent profile', () => {
+	it.each(['codex', 'agy'] as const)('exposes the first ready time for a custom %s profile', agentKind => {
 		const deadline = Date.parse('2026-10-12T08:00:06.000Z');
-		const session = makeSession({ cliId: 'custom', agentKind: 'codex', readiness: { deadline, idleSince: deadline } });
-		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind: 'codex', agentReadyAt: '2026-10-12T08:00:06.000Z' });
+		const session = makeSession({ cliId: 'custom', agentKind, readiness: { deadline, idleSince: deadline } });
+		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: '2026-10-12T08:00:06.000Z' });
 	});
 
-	it.each(['grok', 'agy'] as const)('reports %s without readiness', agentKind => {
+	it.each(['grok'] as const)('reports %s without readiness', agentKind => {
 		const session = makeSession({ agentKind, readiness: { deadline: 1, idleSince: 0 } });
 		expect(toPublicSessionInfo(session)).toMatchObject({ agentKind, agentReadyAt: null });
 	});
@@ -544,4 +544,15 @@ describe('getLastReply', () => {
 		expect(copy).not.toBe(reply);
 		expect(await api.getLastReply('missing')).toBeNull();
 	});
+});
+
+it('requires an exact conversation UUID for explicit agy resume', () => {
+	const ctx = makeContext({ profiles: [
+		{ id: 'agy', name: 'agy', agentKind: 'agy', resumeStrategy: 'agy-conversation', supportsResume: true }
+	] });
+	const opts = { cliId: 'agy', startMode: 'resume' } as const;
+	const resumeId = '11111111-2222-3333-4444-555555555555';
+	expect(resolveCreateSessionOptions({ ...opts, resumeId }, ctx).agyConversationId).toBe(resumeId);
+	expect(() => resolveCreateSessionOptions(opts, ctx)).toThrow(/resumeId/);
+	expect(() => resolveCreateSessionOptions({ ...opts, resumeId: '--continue' }, ctx)).toThrow(/resumeId/);
 });

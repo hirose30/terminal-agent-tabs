@@ -71,6 +71,7 @@ export class ClaudeSessionView extends ItemView {
 	private resumeKey: string | null = null;
 	// Tier1 (Codex): captured codex session id, persisted and reused for `codex resume <id>`.
 	private codexSessionId: string | null = null;
+	private agyConversationId?: string;
 	// Launch config captured from a pending new-tab open (consumed synchronously in onOpen).
 	private pendingLaunchConfigCaptured: Partial<TabLaunchConfig> | null = null;
 	// Public-API launch parameters (fixed id/cwd/start mode); null for every other tab.
@@ -162,7 +163,7 @@ export class ClaudeSessionView extends ItemView {
 			initialLaunchConfig: { cliId, additionalArgs }
 		};
 		if (cwd) {
-			Object.assign(state, buildPersistedSessionState({ cliId, additionalArgs }, cwd, this.resumeKey ?? undefined, codexSessionId));
+			Object.assign(state, buildPersistedSessionState({ cliId, additionalArgs }, cwd, this.resumeKey ?? undefined, codexSessionId, this.agyConversationId));
 		}
 		return state;
 	}
@@ -195,6 +196,7 @@ export class ClaudeSessionView extends ItemView {
 			};
 			this.restoredCwd = persisted.cwd;
 			this.resumeKey = persisted.resumeKey ?? null;
+			this.agyConversationId = persisted.agyConversationId;
 			this.codexSessionId = persisted.codexSessionId ?? null;
 		} else {
 			const launchConfig = stateObj?.initialLaunchConfig;
@@ -479,6 +481,7 @@ export class ClaudeSessionView extends ItemView {
 				// Non-Claude strategies don't resume by this key, but it still names the
 				// tab's scrollback file and persisted state, as on the 'new' path.
 				this.resumeKey = launch.resumeKey ?? crypto.randomUUID();
+				this.agyConversationId = launch.agyConversationId;
 				this.codexSessionId = launch.codexSessionId ?? null;
 			}
 			this.startSession(launch.startMode, { cwd: launch.cwd });
@@ -519,6 +522,7 @@ export class ClaudeSessionView extends ItemView {
 			return !!this.resumeKey
 				&& this.plugin.sessionManager.claudeTranscriptExists(this.launchCwd ?? '', this.resumeKey, config.cliId);
 		}
+		if (strategy === 'agy-conversation') return !!this.agyConversationId;
 		if (strategy === 'continue-latest') {
 			// Codex resumes the most recent session scoped to this cwd (best-effort).
 			return !!this.launchCwd;
@@ -981,7 +985,8 @@ export class ClaudeSessionView extends ItemView {
 		// --session-id (assign-id strategy) and as the scrollback key (all profiles).
 		if (effectiveStartMode === 'new') {
 			this.resumeKey = crypto.randomUUID();
-			// A fresh codex session will be captured post-launch; drop any restored id.
+			// Drop restored IDs before capturing a new conversation.
+			this.agyConversationId = undefined;
 			this.codexSessionId = null;
 		}
 
@@ -1023,6 +1028,13 @@ export class ClaudeSessionView extends ItemView {
 				this.codexSessionId ?? undefined,
 				(capturedCodexSessionId: string) => {
 					this.codexSessionId = capturedCodexSessionId;
+				},
+				{
+					id: this.agyConversationId,
+					onCaptured: id => {
+						this.agyConversationId = id;
+						this.app.workspace.requestSaveLayout();
+					}
 				}
 			);
 

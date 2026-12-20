@@ -4,6 +4,7 @@
  * events using cmux-style substring matching.
  */
 
+import { parseAgyHook, type AgyHook } from './AgyAgent';
 import * as fs from 'fs';
 import type { NotificationType } from './types';
 import { isOverSizeLimit, planRotation, applyRotationPlan } from './HookLogMaintenance';
@@ -25,6 +26,7 @@ export interface HookEvent {
 	/** Epoch milliseconds at relay receipt. Older relays omit this. */
 	loggedAtMs?: number;
 	lastAssistantMessage?: string;
+	agy?: AgyHook;
 }
 
 export type HookEventCallback = (event: HookEvent) => void;
@@ -227,6 +229,7 @@ export function parseHookLine(line: string): HookEvent | null {
 		&& loggedAt >= 0 && Number.isFinite(new Date(loggedAt).getTime()) ? loggedAt : undefined;
 	const tatSessionId =
 		(typeof payload.tat_session_id === 'string' && payload.tat_session_id.trim()) || undefined;
+	if (rawEventType === 'agy') return parseAgyHook(payload, tatSessionId, loggedAtMs);
 	const agentSessionId =
 		(typeof payload.session_id === 'string' && payload.session_id.trim()) || undefined;
 	const rawNotificationType =

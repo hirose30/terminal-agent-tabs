@@ -41,6 +41,7 @@ ANNOUNCEMENTS = {
 INPUT = re.compile(r"(?m)^\s*[│┃]?\s*[❯›>](?:\s|$)")
 APPROVAL = re.compile(
     r"would you like to run|do you want to (?:proceed|run|allow)|yes,? (?:proceed|allow)|"
+    r"Run this command\?\s*>\s*1\. Yes, run command\s+2\. No, cancel|"
     r"allow (?:once|this|command)|approve\?|esc to (?:deny|reject)|press enter to confirm or esc to cancel|承認しますか",
     re.IGNORECASE,
 )

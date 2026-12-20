@@ -7,7 +7,10 @@
  * not leave stale prompt text behind.
  */
 
+import { agyScreen } from './AgyAgent';
+
 export type OutputEvent =
+	| { kind: 'agy_screen'; screen: 'ready' | 'interrupted' | 'cleared' }
 	| { kind: 'action_needed'; message: string; agentActivity?: 'blocked' }
 	| { kind: 'activity_update'; agentActivity: 'unblocked' }
 	| { kind: 'task_complete'; message: string }
@@ -16,7 +19,7 @@ export type OutputEvent =
 export type OutputEventCallback = (sessionId: string, event: OutputEvent) => void;
 
 /** CLI-specific visible-screen rules. Unknown CLIs keep the legacy text checks only. */
-export type OutputDetectionProfile = 'codex' | 'generic';
+export type OutputDetectionProfile = 'codex' | 'generic' | 'agy';
 
 export interface OutputFeedContext {
 	profile: OutputDetectionProfile;
@@ -273,10 +276,12 @@ export class OutputMonitor {
 		}
 
 		// Reset idle timer - check patterns after output settles
+		if (buf.profile === 'agy' && buf.idleTimer) return;
 		if (buf.idleTimer) clearTimeout(buf.idleTimer);
 		buf.idleTimer = setTimeout(() => {
+			buf.idleTimer = null;
 			this.checkPatterns(sessionId);
-		}, this.idleThresholdMs);
+		}, buf.profile === 'agy' ? 250 : this.idleThresholdMs);
 	}
 
 	/** Get the last meaningful output line for a session. */
@@ -303,6 +308,17 @@ export class OutputMonitor {
 		}
 		const visibleLines = visibleText.split(/\r?\n/)
 			.filter((line) => line.trim().length > 0);
+		if (buf.profile === 'agy') {
+			const screen = agyScreen(visibleLines);
+			const blocked = buf.lastNotifiedPattern === 'approval';
+			if (screen === 'approval' && !blocked) {
+				this.emit(sessionId, { kind: 'action_needed', message: 'Command approval requested.', agentActivity: 'blocked' });
+			} else if (screen !== 'approval' && (blocked || (screen && screen !== buf.lastNotifiedPattern))) {
+				this.emit(sessionId, { kind: 'agy_screen', screen: screen ?? 'cleared' });
+			}
+			buf.lastNotifiedPattern = screen ?? '';
+			return;
+		}
 		const lines = visibleLines.length > 0 ? visibleLines : buf.lastLines;
 		if (lines.length === 0) return;
 		const input: DetectionInput = {

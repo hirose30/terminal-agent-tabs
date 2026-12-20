@@ -11,6 +11,7 @@
  * This module is pure (no Obsidian API) so it can be unit-tested directly.
  */
 
+import { isAgyId } from './AgyAgent';
 import type { TabLaunchConfig } from './types';
 
 export const PERSISTED_SESSION_STATE_VERSION = 1;
@@ -41,6 +42,7 @@ export interface PersistedSessionState {
 	 * otherwise two codex tabs in the same cwd would both grab the most-recent session.
 	 */
 	codexSessionId?: string;
+	agyConversationId?: string;
 }
 
 /** Build a serializable persisted-state object from the live launch config + cwd. */
@@ -48,7 +50,8 @@ export function buildPersistedSessionState(
 	launchConfig: Pick<TabLaunchConfig, 'cliId' | 'additionalArgs'>,
 	cwd: string,
 	resumeKey?: string,
-	codexSessionId?: string
+	codexSessionId?: string,
+	agyConversationId?: string
 ): PersistedSessionState {
 	const state: PersistedSessionState = {
 		v: PERSISTED_SESSION_STATE_VERSION,
@@ -66,6 +69,7 @@ export function buildPersistedSessionState(
 	if (isSafeCliSessionId(trimmedCodex)) {
 		state.codexSessionId = trimmedCodex;
 	}
+	if (isAgyId(agyConversationId)) state.agyConversationId = agyConversationId;
 	return state;
 }
 
@@ -100,5 +104,6 @@ export function parsePersistedSessionState(raw: unknown): PersistedSessionState 
 	if (isSafeCliSessionId(cs)) {
 		result.codexSessionId = cs;
 	}
+	if (isAgyId(obj.agyConversationId)) result.agyConversationId = obj.agyConversationId;
 	return result;
 }

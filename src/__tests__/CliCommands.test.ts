@@ -232,8 +232,8 @@ describe('handleSend', () => {
 		expect(polls).toBe(2);
 	});
 
-	it('sends the unescaped text with Enter and returns sentAt', async () => {
-		const target = info();
+	it.each(['claude', 'agy'] as const)('sends the unescaped text to %s with Enter and returns sentAt', async agentKind => {
+		const target = info({ agentKind });
 		const api = fakeApi([target]);
 		const ctx = ctxOver(api);
 		const sentAt = new Date(ctx.now()).toISOString();
@@ -590,7 +590,7 @@ describe('registerCliCommands', () => {
 describe('startup and submission', () => {
 	const send = { caller: 'parent', id: 'child', text: 'task' };
 
-	it.each(['claude', 'codex'] as const)('gates a custom %s profile unless forced', async agentKind => {
+	it.each(['claude', 'codex', 'agy'] as const)('gates a custom %s profile unless forced', async agentKind => {
 		const api = fakeApi([info({ agentKind, cliId: 'custom', agentReadyAt: null })]);
 		const ctx = ctxOver(api);
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: false, error: { code: 'not_ready' } });
@@ -611,7 +611,7 @@ describe('startup and submission', () => {
 		expect(api.mocks.sendMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(['none', 'grok', 'agy'] as const)('skips readiness and confirmation for %s', async agentKind => {
+	it.each(['none', 'grok'] as const)('skips readiness and confirmation for %s', async agentKind => {
 		const ctx = ctxOver(fakeApi([info({ agentKind, agentReadyAt: null })]));
 		const start = ctx.now();
 		expect(parse(await handleSend(ctx, send))).toMatchObject({ ok: true, submitted: null });

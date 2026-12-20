@@ -5,7 +5,7 @@ export const READY_QUIET_MS = 1000;
 export const READY_MAX_SETTLE_MS = 5000;
 
 export function supportsReadiness(kind: ResolvedAgentKind): boolean {
-	return kind === 'claude' || kind === 'codex';
+	return kind === 'claude' || kind === 'codex' || kind === 'agy';
 }
 
 export interface Readiness {
@@ -24,6 +24,7 @@ export function nextReadyTime(
 	if (!supportsReadiness(kind)) return undefined;
 	if (state && state.deadline <= now) return state;
 	switch (event) {
+		case 'hook-working':
 		case 'osc-working':
 			return undefined;
 		case 'osc-blocked':
@@ -31,6 +32,7 @@ export function nextReadyTime(
 		case 'hook-blocked':
 		case 'hook-stop':
 			return { deadline: now, idleSince: now };
+		case 'screen-ready':
 		case 'osc-idle':
 		case 'osc-codex-idle':
 		case 'output': {

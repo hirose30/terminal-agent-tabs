@@ -37,7 +37,7 @@ describe('agent profile resolution', () => {
 	});
 
 	it.each([
-		['claude', 'assign-id'], ['codex', 'continue-latest'], ['none', 'none'], ['grok', 'none'], ['agy', 'none']
+		['claude', 'assign-id'], ['codex', 'continue-latest'], ['none', 'none'], ['grok', 'none'], ['agy', 'agy-conversation']
 	] as const)('derives resume strategy for %s', (agentKind, expected) => {
 		expect(resolveResumeStrategy(profile({ agentKind }))).toBe(expected);
 		for (const resumeStrategy of ['assign-id', 'continue-latest', 'none'] as ResumeStrategy[]) {
@@ -52,7 +52,7 @@ describe('profile guidance', () => {
 		['my-claude', true], ['C:\\bin\\My-CODEX.exe', true]
 	] as const)('distinguishes resume guidance from launch notices for %s', (executablePath, notice) => {
 		const cli = profile({ executablePath, supportsResume: true, resumeArgs: ['--continue'] });
-		expect(shouldShowResumeWarning(cli)).toBe(true);
+		expect(shouldShowResumeWarning(cli)).toBe(executablePath !== 'agy');
 		expect(shouldShowAgentNotice(cli, new Set())).toBe(notice);
 	});
 

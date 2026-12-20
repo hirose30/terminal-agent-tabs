@@ -42,7 +42,7 @@ describe('first agent readiness', () => {
 
 	it('ignores input and unsupported profiles', () => {
 		expect(nextReadyTime('claude', undefined, 'user-input', 1)).toBeUndefined();
-		for (const kind of ['none', 'grok', 'agy'] as const) {
+		for (const kind of ['none', 'grok'] as const) {
 			expect(nextReadyTime(kind, undefined, 'osc-idle', 1)).toBeUndefined();
 			expect(readyAt(kind, { deadline: 1, idleSince: 0 }, 5000)).toBeNull();
 		}

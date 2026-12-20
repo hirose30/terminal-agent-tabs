@@ -40,7 +40,7 @@ export function shouldShowAgentNotice(profile: CliProfile, notifiedIds: Readonly
 export function resolveResumeStrategy(profile: CliProfile): ResumeStrategy {
 	if (profile.resumeStrategy) return profile.resumeStrategy;
 	const kind = resolveAgentKind(profile);
-	return kind === 'claude' ? 'assign-id' : kind === 'codex' ? 'continue-latest' : 'none';
+	return kind === 'claude' ? 'assign-id' : kind === 'codex' ? 'continue-latest' : kind === 'agy' ? 'agy-conversation' : 'none';
 }
 
 /** The caller supplies the transcript format, including legacy strategy overrides. */

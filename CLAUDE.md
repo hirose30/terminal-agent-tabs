@@ -19,6 +19,7 @@ src/
 ├── main.ts              # Plugin entry, commands, lifecycle
 ├── ClaudeSessionView.ts # Terminal tab view (xterm.js)
 ├── SessionManager.ts    # Session lifecycle & PTY management
+├── AgyAgent.ts          # Antigravity hooks, screen detection and transcript replies
 ├── AgentProfile.ts      # Agent kind, resume strategy, and conversation paths
 ├── CodexSessionCapture.ts # Capture conversation IDs from Codex rollout metadata
 ├── SessionSidebarView.ts # Sidebar with sessions & notifications
@@ -69,6 +70,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 
 | File | What's tested |
 |------|--------------|
+| `AgyAgent.ts` | `AgyAgent.test.ts` covers hook installation and relay isolation, Stop reasons, approval and interruption screens, per-tab UUID persistence and 300-line `agy-transcript` replies. Public API and CLI tests cover required agy `resumeId`, readiness and submission. |
 | `AgentProfile.ts` | `AgentProfile.test.ts`: automatic/explicit kind including Grok and agy executables, paths, IDs and wrappers, resume overrides, config directories and transcript paths |
 | `SettingsMigration.ts` | `SettingsMigration.test.ts`: preserve valid resume/agent fields in array and object formats; discard invalid values |
 | `CodexSessionCapture.ts` | `CodexSessionCapture.test.ts`: process start and first-write windows, competing tabs, late first prompts, rollout baseline/claims, date ranges, metadata size, configured sessions directory isolation |
@@ -82,7 +84,7 @@ Vitest covers pure logic modules that have no Obsidian API dependency:
 | `NotificationStore.ts` | Add/dismiss/clear, per-session counts, onChange subscriptions |
 | `LastReply.ts` | `LastReply.test.ts` covers Stop text, Codex completion parsing and UTF-8 truncation |
 | `CodexReply.ts` | `LastReply.test.ts` covers rollout lookup and bounded tail reads |
-| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `grok` and `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
+| `PublicApi.ts` | `listSessions()` public shape including `agentKind` and `agentReadyAt` (null for `grok` and `none`, input footer for `agy`), copy semantics, `getLastReply()` returning a `PublicReply` copy (`text`, `endedAt`, `source`, optional `truncated`) or null, `createSession()` option validation (`resolveCreateSessionOptions`), `sendInput()` gating, version, `TAT_SESSION_ID`, `listProfiles()` fresh `PublicProfileInfo` copies (`id`, `name`, `agentKind`, `isDefault`, `supportsResume`) |
 | `SpawnEnv.ts` | `sessionEnv()` sets fresh `TAT_SESSION_ID` and `TAT_VAULT` after `scrubInheritedEnv()` removes agent/herdr/terminal identity markers, keeps user config (`CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CONFIG_DIR`, …) |
 
 Tests live in `src/__tests__/`. Obsidian API–dependent code (Views, Plugin, SessionManager) is **not** unit-tested — use manual UAT for those.

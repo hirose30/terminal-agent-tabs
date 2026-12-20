@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Hook relay for Claude Code → Obsidian plugin.
+Hook relay for Claude Code and agy → Obsidian plugin.
 Reads JSON from stdin (sent by Claude Code hooks),
 adds the hook type, and appends to a JSONL file.
 
@@ -46,6 +46,12 @@ def main():
 
     if not isinstance(data, dict):
         data = {"raw": data}
+
+    if hook_type == "agy":
+        # Keep prompts, account metadata and tool inputs out of the shared log.
+        fields = ("hookEventName", "conversationId", "rootConversationId",
+                  "transcriptPath", "terminationReason", "initialNumSteps")
+        data = {key: data[key] for key in fields if key in data}
 
     data["hook"] = hook_type
     data["tat_logged_at"] = logged_at

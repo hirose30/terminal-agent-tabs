@@ -1,6 +1,7 @@
 import { readyAt } from './AgentReadiness';
 import type { ResolvedAgentKind } from './AgentProfile';
 import type { ResumeStrategy, Session } from './types';
+import { isAgyId } from './AgyAgent';
 import { isSafeCliSessionId, isSafeResumeKey } from './PersistedSessionState';
 import { isBlockedClearingInput } from './AgentActivity';
 
@@ -83,7 +84,7 @@ export interface PublicReply {
 	text: string;
 	/** ISO 8601 completion time. */
 	endedAt: string;
-	source: 'claude-stop-hook' | 'codex-transcript';
+	source: 'claude-stop-hook' | 'codex-transcript' | 'agy-transcript';
 	truncated?: true;
 }
 
@@ -193,6 +194,7 @@ export interface ResolvedCreateSession {
 	resumeKey?: string;
 	/** Codex (continue-latest) session id to resume; absent = latest in cwd. */
 	codexSessionId?: string;
+	agyConversationId?: string;
 	background: boolean;
 	openedBy: string | null;
 }
@@ -277,6 +279,9 @@ export function resolveCreateSessionOptions(raw: unknown, ctx: CreateSessionCont
 			throw new Error(`createSession: no conversation ${resumeId} found for cwd ${cwd}`);
 		}
 		resolved.resumeKey = resumeId;
+	} else if (profile.resumeStrategy === 'agy-conversation') {
+		if (!isAgyId(resumeId)) throw new Error('createSession: agy requires a conversation UUID as resumeId');
+		resolved.agyConversationId = resumeId;
 	} else if (profile.resumeStrategy === 'continue-latest') {
 		if (resumeId !== undefined) {
 			if (!isSafeCliSessionId(resumeId)) {

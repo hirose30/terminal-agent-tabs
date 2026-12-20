@@ -1,6 +1,7 @@
 import { spawn, ChildProcess } from 'child_process';
 import { Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
+import { ensureAgyHooks, handleAgyHook, type AgyHook } from './AgyAgent';
 import { findRollout, readCodexReply } from './CodexReply';
 import { stopCompletion, type ReplyMode } from './LastReply';
 import type { PublicReply } from './PublicApi';
@@ -235,6 +236,15 @@ export class SessionManager {
 			env.TAT_REAL_ZDOTDIR = process.env.ZDOTDIR || os.homedir();
 			env.ZDOTDIR = this.shellIntegrationDir();
 		}
+		if (resolveAgentKind(profile) === 'agy') {
+			try {
+				ensureAgyHooks(os.homedir());
+				env.TAT_AGY_RELAY = path.join(this.pluginDir, 'resources', 'hook-relay.py');
+				env.TAT_AGY_EVENTS = this.plugin.getEffectiveHookEventsFilePath();
+			} catch {
+				new Notice(`Could not install the hook for ${profile.displayName}. Check ${path.join(os.homedir(), '.gemini', 'config', 'hooks.json')}.`);
+			}
+		}
 		return env;
 	}
 
@@ -329,6 +339,7 @@ export class SessionManager {
 		const session = this.sessions.get(sessionId);
 		if (!session) return 'generic';
 		const profile = this.resolveCliProfile(session.cliId);
+		if (session.agentKind === 'agy') return 'agy';
 		return resolveAgentKind(profile) === 'codex' ? 'codex' : 'generic';
 	}
 
@@ -446,16 +457,18 @@ export class SessionManager {
 		}
 	}
 
-	private buildLaunchCommand(profile: CliProfile, tatSessionId: string, startMode: StartMode, additionalArgs: string[], resumeKey?: string, codexSessionId?: string) {
+	private buildLaunchCommand(profile: CliProfile, tatSessionId: string, startMode: StartMode, additionalArgs: string[], resumeKey?: string, codexSessionId?: string, agyConversationId?: string) {
 		const strategy = this.resolveResumeStrategy(profile);
 		const legacyCanResume = profile.supportsResume && profile.resumeArgs.length > 0;
-		const canResume = strategy === 'assign-id' || strategy === 'continue-latest' || legacyCanResume;
+		const canResume = strategy !== 'none' || legacyCanResume;
 
 		const hookArgs = this.buildHookArgs(profile, tatSessionId);
 		const base = [...hookArgs, ...profile.defaultArgs];
 
 		let coreArgs: string[];
-		if (strategy === 'assign-id' && resumeKey) {
+		if (strategy === 'agy-conversation') {
+			coreArgs = startMode === 'continue' && agyConversationId ? [...base, '--conversation', agyConversationId] : base;
+		} else if (strategy === 'assign-id' && resumeKey) {
 			// Tier1 (Claude): deterministic per-tab id — assign on new, resume by id on restore.
 			coreArgs = startMode === 'continue'
 				? [...base, '--resume', resumeKey]
@@ -550,7 +563,7 @@ export class SessionManager {
 	isResumeSupportedForConfig(launchConfig: TabLaunchConfig): boolean {
 		const profile = this.resolveCliProfile(launchConfig.cliId);
 		const strategy = this.resolveResumeStrategy(profile);
-		if (strategy === 'assign-id' || strategy === 'continue-latest') return true;
+		if (strategy !== 'none') return true;
 		return profile.supportsResume && profile.resumeArgs.length > 0;
 	}
 
@@ -563,7 +576,8 @@ export class SessionManager {
 		cwd?: string,
 		resumeKey?: string,
 		codexSessionId?: string,
-		onCodexSessionIdCaptured?: (codexSessionId: string) => void
+		onCodexSessionIdCaptured?: (codexSessionId: string) => void,
+		agy?: Session['agy']
 	): Session {
 		const resolvedLaunchConfig = this.resolveLaunchConfig(launchConfig);
 		// Phase 1 (Tier0): launch in the persisted/requested cwd, defaulting to the vault.
@@ -596,7 +610,8 @@ export class SessionManager {
 			startMode,
 			resolvedLaunchConfig.additionalArgs,
 			resumeKey,
-			codexSessionId
+			codexSessionId,
+			agy?.id
 		);
 
 		const commandPath = launchCommand.executablePath;
@@ -662,7 +677,8 @@ export class SessionManager {
 			exitCode: null,
 			createdAt: new Date(),
 			cliId: profile.id,
-			replyMode: kind === 'codex' ? 'codex-transcript' : kind === 'claude'
+			agy: kind === 'agy' ? agy : undefined,
+			replyMode: kind === 'agy' ? 'agy-transcript' : kind === 'codex' ? 'codex-transcript' : kind === 'claude'
 				? (this.plugin.settings.hookLogStopEnabled ? 'claude-stop-hook' : 'stop-disabled') : 'unsupported',
 			codexSessionsDir: kind === 'codex' ? codexSessionsDir : undefined,
 			supportsResume: launchCommand.supportsResume,
@@ -929,6 +945,15 @@ export class SessionManager {
 		}
 	}
 
+	// Only a successful Stop should reach the notification path.
+	applyAgyHook(sessionId: string | undefined, hook: AgyHook, loggedAtMs = Date.now()): boolean {
+		if (!sessionId) return false;
+		const session = this.sessions.get(sessionId);
+		if (!session) return false;
+		return handleAgyHook(session, hook, loggedAtMs, os.homedir(),
+			event => this.updateSessionActivity(sessionId, event, { loggedAtMs }));
+	}
+
 	getReplyMode(sessionId: string): ReplyMode {
 		const mode = this.sessions.get(sessionId)?.replyMode;
 		if (mode === 'claude-stop-hook' && !this.plugin.settings.hookLogStopEnabled) return 'stop-disabled';
@@ -939,6 +964,7 @@ export class SessionManager {
 		const session = this.sessions.get(sessionId);
 		if (!session) return null;
 		const mode = this.getReplyMode(sessionId);
+		if (mode === 'agy-transcript') return session.agy?.reply ?? null;
 		if (mode === 'claude-stop-hook') return session.lastReply ?? null;
 		if (mode === 'codex-transcript' && !session.codexSessionId) this.tryCaptureCodexSessionId(session);
 		const { codexSessionId: id, codexSessionsDir: root } = session;

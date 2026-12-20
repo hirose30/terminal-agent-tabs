@@ -26,7 +26,9 @@ export type AgentActivityEvent =
 	/** Stop hook: task_complete (turn ended). */
 	| 'hook-stop'
 	/** The user typed into the terminal (any real PTY input). */
-	| 'user-input';
+	| 'user-input'
+	| 'screen-ready'
+	| 'hook-working';
 
 // Only real changes driven by the agent can satisfy wait since=.
 // Enter and Esc can clear a blocked state locally before the agent responds.
@@ -57,6 +59,9 @@ export function nextAgentActivity(
 	event: AgentActivityEvent
 ): AgentActivityState {
 	switch (event) {
+		case 'screen-ready':
+			return current === 'unknown' ? 'idle' : current;
+		case 'hook-working':
 		case 'osc-working':
 			return 'working';
 		case 'osc-blocked':

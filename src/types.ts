@@ -35,7 +35,7 @@ export type SessionListDensity = 'compact' | 'normal';
  * - 'none': no automatic resume (plain shells / unknown CLIs).
  * Optional + inferred from the executable when unset, so existing profiles keep working.
  */
-export type ResumeStrategy = 'assign-id' | 'continue-latest' | 'none';
+export type ResumeStrategy = 'assign-id' | 'continue-latest' | 'none' | 'agy-conversation';
 
 export type AgentKind = 'auto' | ResolvedAgentKind;
 
@@ -69,6 +69,7 @@ export interface ExplicitTabLaunch {
 	resumeKey?: string;
 	/** Codex session id to resume (startMode 'continue'); absent = latest in cwd. */
 	codexSessionId?: string;
+	agyConversationId?: string;
 	/** Opened behind the active tab: don't take keyboard focus when the session starts. */
 	background?: boolean;
 }
@@ -96,6 +97,12 @@ export interface Session {
 	agentSignalChangedAtMs?: number;
 	/** When the agent last reported the end of a turn (Claude Code Stop hook), even without a state change. */
 	lastTurnEndedAt?: Date | null;
+	agy?: {
+		id?: string;
+		firstStep?: number;
+		onCaptured: (id: string) => void;
+		reply?: Promise<import('./PublicApi').PublicReply | null>;
+	};
 	lastReply?: import('./PublicApi').PublicReply;
 	replyMode?: import('./LastReply').ReplyMode;
 	codexSessionsDir?: string;

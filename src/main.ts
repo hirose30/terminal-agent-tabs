@@ -144,7 +144,12 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 
 		// Auto-generate notifications from terminal output patterns
 		this.outputMonitor.onEvent((sessionId, event) => {
-			if (event.kind === 'activity_update') {
+			if (event.kind === 'agy_screen') {
+				const activity = this.sessionManager.getSession(sessionId)?.agentActivity;
+				if (event.screen === 'interrupted') this.sessionManager.updateSessionActivity(sessionId, 'hook-stop');
+				else if (activity === 'blocked') this.sessionManager.updateSessionActivity(sessionId, 'hook-working');
+				else if (event.screen === 'ready') this.sessionManager.updateSessionActivity(sessionId, 'screen-ready');
+			} else if (event.kind === 'activity_update') {
 				this.sessionManager.updateSessionActivity(sessionId, 'screen-unblocked');
 			} else if (event.kind === 'action_needed') {
 				if (event.agentActivity === 'blocked') {
@@ -428,6 +433,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 	}
 
 	private handleHookEvent(event: import('./HookEventMonitor').HookEvent): void {
+		if (event.agy && !this.sessionManager.applyAgyHook(event.tatSessionId, event.agy, event.loggedAtMs)) return;
 		// AskUserQuestion shows its picker without firing any Notification
 		// hook, so its PreToolUse line is the only "waiting on the user"
 		// signal. Flip the activity dot only — like every agent_event it
@@ -453,7 +459,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 		// run at once; that is self-repairing: if 'blocked' lands on a
 		// session that is actually mid-turn, its next braille spinner title
 		// flips it straight back to 'working'.
-		if (targetSessionId) {
+		if (targetSessionId && !event.agy) {
 			const activityEvent = hookActivityEvent(event.notificationType, event.rawNotificationType);
 			if (activityEvent) {
 				// Never attach reply text to a heuristic fallback tab.
@@ -666,6 +672,7 @@ export default class ClaudeCodeTabsPlugin extends Plugin {
 				startMode: request.startMode === 'resume' ? 'continue' : 'new',
 				resumeKey: request.resumeKey,
 				codexSessionId: request.codexSessionId,
+				agyConversationId: request.agyConversationId,
 				background: request.background
 			}
 		};
