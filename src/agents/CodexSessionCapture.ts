@@ -42,6 +42,7 @@ export interface CodexLaunch {
 	spawnMs: number;
 	workingMs?: number;
 	selectionMs?: number;
+	resumeEvidence?: number[];
 	enterMs?: number;
 	baseline: ReadonlySet<string>;
 	resume?: 'picker' | 'latest';
@@ -96,7 +97,7 @@ function resumeTime(launch: CodexLaunch, written: number): number | undefined {
 	if (!launch.resume) return;
 	const start = launch.resume === 'picker' ? launch.selectionMs : launch.spawnMs;
 	if (start === undefined || written < start) return;
-	return Math.max(start, ...[launch.enterMs, launch.workingMs].filter((t): t is number => t !== undefined && t <= written));
+	return Math.max(start, ...(launch.resumeEvidence ?? []).filter(t => t <= written));
 }
 
 // The header retains the original start date. Check an actual timestamped

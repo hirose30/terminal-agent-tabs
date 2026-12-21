@@ -11,7 +11,7 @@ An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within 
 - **Session Sidebar**: Overview of all sessions with status, notifications, and quick navigation
 - **Per-Tab Font Size**: Adjust font size independently for each tab (Ctrl/Cmd +/-)
 - **Send Selection**: Send selected text from your notes to the active session
-- **Agent activity**: agy tabs use hooks and the rendered screen. Grok tabs use terminal titles and hooks for working, idle and blocked states. Codex tabs show working, idle, and blocked from Codex’s terminal title. Approval prompts also retain screen-based detection and “Action needed” notifications. Grok and agy question dialogs show blocked and raise one “Action needed” notification, even with managed hooks off. Claude Code raises the same alert when its AskUserQuestion hook blocks a tab.
+- **Agent status**: Tabs and the sidebar show whether Claude Code, Codex, Grok or agy is working, waiting for you or idle, and alert you when it finishes or needs you (see [Supported agents](#supported-agents))
 - **Dynamic Titles**: Tab titles auto-update based on terminal output (OSC sequences)
 - **Session Resume**: Resume previous sessions from termination screen or tab menu
 - **Split Views**: Split session tabs horizontally or vertically
@@ -21,10 +21,6 @@ An Obsidian plugin that lets you run multiple agent CLI sessions as tabs within 
 - **Ghostty Themes**: Load terminal color themes from Ghostty config
 - **OSC 52 Clipboard**: Sync terminal clipboard events to system clipboard
 
-When Obsidian restores a Codex tab, TAT resumes the conversation the tab had. A tab without a saved conversation (tabs saved by earlier versions can lack one) opens Codex's session picker for its folder instead, and the tab shows as waiting for you. Pick the conversation, or press Esc to start a new one; TAT remembers it for the next restore.
-
-Codex tabs show a task completion notification for each completed turn in the conversation file. A recorded interruption ends the turn silently. If the file is unavailable, TAT uses a working-to-idle title change and cannot tell whether the turn was interrupted.
-
 ### Keyboard
 
 Both keyboard settings are on by default. Changes under **Keyboard** apply to open tabs.
@@ -32,6 +28,30 @@ Both keyboard settings are on by default. Changes under **Keyboard** apply to op
 - **Shift+Enter** sends Option+Enter (Esc then Return), which inserts a new line in Claude Code. Turn off **Shift+Enter inserts a new line** to submit like Enter.
 - **Cmd+Left / Cmd+Right** move to the start or end of the line on macOS. Turn off **macOS line navigation keys** to leave these shortcuts to Obsidian.
 - **Option+Left / Option+Right** move one word at a time on macOS in programs that support these shortcuts. Turning off **macOS line navigation keys** restores xterm’s default Option+Arrow behavior.
+
+## Supported agents
+
+| | Claude Code | Codex | Grok | agy |
+| --- | --- | --- | --- | --- |
+| Working, waiting for you, idle | ✓ | ✓ | ✓ | ✓ |
+| Alert when a turn finishes | ✓¹ | ✓ | ✓¹ | ✓¹ |
+| Alert on approval prompts | ✓ | ✓ | ✓ | ✓ |
+| Alert on multiple-choice questions | ✓¹ | –² | ✓ | ✓ |
+| Full last answer through `reply` | ✓¹ | ✓ | ✓¹ | ✓¹ |
+| Reopen the same conversation | ✓ | ✓ | ✓ | ✓¹ |
+
+¹ Uses the agent's hooks, which TAT sets up by default. For Claude Code they follow **Record notification events** and **Record turn-complete events**; for Grok and agy, **Install managed hooks** (all under **Agent hook notifications** in the settings).
+² The tab shows waiting for you, without an alert.
+
+When Obsidian restores a Codex tab, TAT resumes the conversation the tab had. A tab without a saved conversation (tabs saved by earlier versions can lack one) opens Codex's session picker for its folder instead, and the tab shows as waiting for you. Pick the conversation, or press Esc to start a new one; TAT remembers it for the next restore.
+
+Codex tabs show a task completion notification for each completed turn in the conversation file. A recorded interruption ends the turn silently. If the file is unavailable, TAT uses a working-to-idle title change and cannot tell whether the turn was interrupted.
+
+### Known limitations
+
+- An agy tab keeps its default name (such as "agy Session") until agy first stops for an approval or a question. agy writes its conversation name to the terminal title only then, and TAT takes the name from the title.
+- A Codex multiple-choice question turns the tab to waiting for you but raises no alert. The CLI commands cannot answer it, because Codex needs Shift+Left to reach the answer. Answer it in the tab.
+- In a tab narrower than about 80 columns, Grok's and agy's status line wraps, and a multiple-choice question may not turn the tab to waiting for you. Widen the tab if a question goes unnoticed.
 
 ## Requirements
 

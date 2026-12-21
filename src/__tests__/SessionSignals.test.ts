@@ -979,11 +979,30 @@ it.each([true, false])('sees a brief Claude composer before typing with Stop log
 	monitor.destroy();
 });
 
-it('holds the Codex resume picker through idle and spinner titles until dismissed', () => {
+const picker = 'Resume a previous session\nSearch: \n› Previous turn\nEnter to resume · Esc to start a new session';
+
+it.each(['claude', 'grok', 'agy', 'codex'] as const)('ignores picker prose on a normal %s tab', kind => {
+	const { manager, session, notifyTerminal } = tab(kind);
+	session.runtime = manager['runtimeFor'](agents[kind]);
+	manager.checkStartupScreen('tab', 'Whether the profile can resume a conversation.\nPick the conversation, or press Esc to start a new one.\nEsc to cancel');
+	expect(session.startupScreen).toBeUndefined();
+	manager.checkStartupScreen('tab', picker);
+	expect(session.startupScreen).toBeUndefined();
+	expect(notifyTerminal).not.toHaveBeenCalled();
+});
+
+it('holds the Codex resume picker through ignored Enter and titles until dismissed', () => {
 	const { manager, session, notifyTerminal } = tab('codex');
 	session.createdAt = new Date();
-	manager.updateSessionActivity('tab', 'osc-clear-idle');
-	manager.checkStartupScreen('tab', 'Resume a previous session\nSearch: \n› Previous turn\nEnter to resume · Esc to start a new session');
+	const runtime = manager['runtimeFor'](agents.codex) as CodexRuntime;
+	session.runtime = runtime;
+	session.capabilities!.completion = false;
+	runtime.prepare('/missing', '/', 'picker')(session);
+	manager.checkStartupScreen('tab', '');
+	manager.checkStartupScreen('tab', picker);
+	manager.writeToSession('tab', '\r');
+	expect(runtime.startup(session)).toBeUndefined();
+	manager.checkStartupScreen('tab', picker);
 	manager.updateSessionActivity('tab', 'osc-working');
 	manager.updateSessionActivity('tab', 'osc-clear-idle');
 	vi.advanceTimersByTime(6000);
@@ -1081,5 +1100,223 @@ it('does not latch a stale agy question answered before the hooks-off sample', (
 	vi.advanceTimersByTime(250);
 	expect(session.agentActivity).toBe('working');
 	expect(alerts).not.toHaveBeenCalled();
+	monitor.destroy();
+});
+
+it.each([['abc\r', true], ['\x1b[B\r', true], ['\x1b[B', false], ['\x1b[1;5B', false], ['\x1bOB', false]] as const)(
+	'checks individual question keys in %j', (data, answered) => {
+		const { manager, session } = tab('agy', false);
+		const keys = ['\r', '\x1b', '1'];
+		manager.acceptOutput('tab', { kind: 'action_needed', agentActivity: 'blocked', message: 'Question asked', questionKeys: keys });
+		manager.writeToSession('tab', data);
+		expect(session.questionKeys).toEqual(answered ? 'answered' : keys);
+		expect(manager.acceptOutput('tab', { kind: 'activity_update', agentActivity: 'unblocked' })).toBe(answered);
+		expect(session.agentActivity).toBe(answered ? 'working' : 'blocked');
+	});
+
+it.each([100, 3000])('alerts once for a Claude question answered after %i ms and again for approval', delay => {
+	const { manager, notify, notifyTerminal } = tab();
+	const monitor = manager['plugin'].outputMonitor;
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		if (event.kind === 'action_needed') notifyTerminal(id, event.kind, event.message);
+	});
+	const draw = (text: string, wait: number) => {
+		manager.checkStartupScreen('tab', text);
+		monitor.feed('tab', text, { profile: 'claude', hooks: true, getVisibleText: () => text });
+		vi.advanceTimersByTime(wait);
+	};
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tool_input: { questions: [{ question: 'Do you want to use Red or Blue?', header: 'Color',
+			options: [{ label: 'Red', description: 'Use Red' }, { label: 'Blue', description: 'Use Blue' }] }] },
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	draw('Do you want to use Red or Blue?\n❯ 1. Red\n  2. Blue\nEsc to cancel', delay);
+	expect(notifyTerminal).toHaveBeenCalledExactlyOnceWith('tab', 'action_needed', 'Question asked');
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	manager.updateSessionActivity('tab', 'osc-idle');
+	draw("⏺ Answered Claude's questions:\n  ⎿  · Do you want to use Red or Blue? → Red", 4500);
+	expect(notifyTerminal).toHaveBeenCalledOnce();
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'Notification', notification_type: 'permission_prompt',
+		tat_session_id: 'tab', tat_logged_at: Date.now() }))!, notify);
+	draw('Do you want to proceed?', 3000);
+	expect(notifyTerminal).toHaveBeenCalledTimes(2);
+	expect(notifyTerminal).toHaveBeenLastCalledWith('tab', 'action_needed', 'Do you want to proceed?');
+	monitor.destroy();
+});
+
+it('keeps an approval eligible when a stale Claude question hook is rejected', () => {
+	const { manager, notify, notifyTerminal } = tab();
+	const monitor = manager['plugin'].outputMonitor;
+	const alert = vi.fn();
+	monitor.onEvent((id, event) => {
+		if (manager.acceptOutput(id, event) && event.kind === 'action_needed') alert();
+	});
+	manager.writeToSession('tab', '1');
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tool_input: { questions: [{ question: 'Do you want to proceed?' }] },
+		tat_session_id: 'tab', tat_logged_at: 900 }))!, notify);
+	expect(notifyTerminal).not.toHaveBeenCalled();
+	monitor.feed('tab', 'Do you want to proceed?', { profile: 'claude', hooks: true });
+	vi.advanceTimersByTime(3000);
+	expect(alert).toHaveBeenCalledOnce();
+	monitor.destroy();
+});
+
+it.each([
+	{ question: 'Which operation should run?', option: 'No' },
+	{ question: '    Notes.md    ', option: 'Skip' },
+	{ question: undefined, option: 'Skip' }
+])('guards option lines for "$question" without hiding a later Notes.md approval', ({ question, option }) => {
+	const { manager, notify, notifyTerminal } = tab();
+	const monitor = manager['plugin'].outputMonitor;
+	const actions: string[] = [];
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		if (event.kind === 'action_needed') actions.push(event.message);
+	});
+	manager.applyHook('tab', parseHookLine(JSON.stringify({ hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+		tool_input: question ? { questions: [{ question, options: [{ label: 'Approve' }, { label: option }] }] } : undefined,
+		tat_session_id: 'tab', tat_logged_at: 1000 }))!, notify);
+	const draw = (text: string) => {
+		monitor.feed('tab', text, { profile: 'claude', hooks: true });
+		vi.advanceTimersByTime(3000);
+	};
+	draw('❯ 1. Approve\n  2. ' + option);
+	expect(notifyTerminal).toHaveBeenCalledExactlyOnceWith('tab', 'action_needed', 'Question asked');
+	expect(actions).toEqual([]);
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\r');
+	manager.updateSessionActivity('tab', 'osc-working');
+	const approval = 'Do you want to create Notes.md?';
+	draw(approval);
+	draw(approval);
+	expect(actions).toEqual([approval]);
+	monitor.destroy();
+});
+
+const bashApproval = ` Bash command
+ Create an empty marker file in the agent-check folder
+╌╌
+ │ touch /Users/…/outside-1797811319156445000.txt
+╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /Users/…/agent-check from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`;
+
+const fileApproval = ` Create file
+ Notes.md
+╌╌
+  1 hello
+╌╌
+ Do you want to create Notes.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`;
+
+function claudeApprovalTab(hooks = true) {
+	const { manager, session, notify, notifyTerminal } = tab('claude', hooks);
+	const monitor = manager['plugin'].outputMonitor;
+	const actions: string[] = [];
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		if (event.kind === 'action_needed') actions.push(event.message);
+	});
+	manager.updateSessionActivity('tab', 'osc-idle');
+	const draw = (text: string) => {
+		monitor.feed('tab', text, { agentKind: 'claude', profile: manager.getOutputDetectionProfile('tab'),
+			hooks, getVisibleText: () => text });
+		manager.checkStartupScreen('tab', text);
+		monitor.sample('tab', text);
+		vi.advanceTimersByTime(250);
+	};
+	const permission = () => manager.applyHook('tab', parseHookLine(JSON.stringify({
+		hook: 'Notification', notification_type: 'permission_prompt', tat_session_id: 'tab', tat_logged_at: Date.now()
+	}))!, notify);
+	return { manager, session, notify, notifyTerminal, monitor, actions, draw, permission };
+}
+
+for (const hooks of [true, false]) {
+	it.each(['1', '\r', '\x1b', '\x03'])('blocks Claude approvals at first sample and clears on %j, hooks ' + hooks, key => {
+		const { manager, session, monitor, actions, draw } = claudeApprovalTab(hooks);
+		draw(bashApproval);
+		expect(session.agentActivity).toBe('blocked');
+		expect(actions).toEqual(['Do you want to proceed?']);
+		draw('');
+		draw(bashApproval);
+		expect(actions).toHaveLength(1);
+		manager.writeToSession('tab', '\x1b[B');
+		manager.updateSessionActivity('tab', 'osc-working');
+		draw(bashApproval.replace('❯ 1.', '  1.').replace('  2.', '❯ 2.'));
+		vi.advanceTimersByTime(3000);
+		expect(session.agentActivity).toBe('blocked');
+		manager.writeToSession('tab', key);
+		expect(session.agentActivity).not.toBe('blocked');
+		draw(fileApproval);
+		expect(session.agentActivity).toBe('blocked');
+		vi.advanceTimersByTime(3500);
+		expect(actions).toEqual(['Do you want to proceed?', 'Do you want to create Notes.md?']);
+		manager.writeToSession('tab', key);
+		draw('────\n❯\n────');
+		vi.advanceTimersByTime(3500);
+		expect(session.agentActivity).not.toBe('blocked');
+		expect(actions).toHaveLength(2);
+		monitor.destroy();
+	});
+}
+
+it.each(['before', 'after'])('consumes a late Claude permission hook %s the answer without another alert', timing => {
+	const { manager, session, notify, notifyTerminal, monitor, actions, draw, permission } = claudeApprovalTab();
+	draw(bashApproval);
+	vi.advanceTimersByTime(8500);
+	expect(session.agentActivity).toBe('blocked');
+	if (timing === 'before') permission();
+	expect(session.agentActivity).toBe('blocked');
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\x1b');
+	draw('────\n❯\n────');
+	if (timing === 'after') permission();
+	expect(session.agentActivity).not.toBe('blocked');
+	expect(actions).toEqual(['Do you want to proceed?']);
+	draw(fileApproval);
+	permission();
+	expect(session.agentActivity).toBe('blocked');
+	expect(actions).toEqual(['Do you want to proceed?', 'Do you want to create Notes.md?']);
+	expect(notify).not.toHaveBeenCalled();
+	expect(notifyTerminal).not.toHaveBeenCalled();
+	monitor.destroy();
+});
+
+it.each([
+	'Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel',
+	'⎿ · Do you want to proceed? → Yes',
+	'────\n❯ Do you want to proceed?\n────',
+	'Do you want to proceed?',
+	'Do you want to proceed?\nSome other text\n❯ 1. Yes\nEsc to cancel'
+])('does not block a Claude non-approval screen %j', text => {
+	const { session, monitor, actions, draw } = claudeApprovalTab();
+	draw(text);
+	expect(actions).toEqual([]);
+	vi.advanceTimersByTime(3000);
+	expect(session.agentActivity).toBe('idle');
+	monitor.destroy();
+});
+
+it('ignores a stale Claude approval frame but alerts for a new command with the same question', () => {
+	const { manager, session, actions, draw, monitor } = claudeApprovalTab();
+	draw(bashApproval);
+	manager.writeToSession('tab', '1');
+	draw(bashApproval);
+	expect(session.agentActivity).not.toBe('blocked');
+	draw(bashApproval.replace('outside-1797811319156445000', 'another-file'));
+	expect(session.agentActivity).toBe('blocked');
+	expect(actions).toEqual(['Do you want to proceed?', 'Do you want to proceed?']);
 	monitor.destroy();
 });

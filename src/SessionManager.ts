@@ -21,7 +21,7 @@ import { nextReadyTime } from './AgentReadiness';
 import { resolveAgentKind, resolveResumeStrategy, agentConfigEnv, shouldShowAgentNotice } from './AgentProfile';
 import type { OutputEvent } from './OutputMonitor';
 import { applyActivity, retireVisiblePrompt, screenActivity, type ActivityOptions } from './ActivitySignals';
-import { countBlockedSessions, isPromptAnswer } from './AgentActivity';
+import { answersQuestion, countBlockedSessions, isPromptAnswer } from './AgentActivity';
 import type { AgentActivityEvent } from './AgentActivity';
 import type {
 	Session,
@@ -783,8 +783,16 @@ export class SessionManager {
 		if (session?.process?.stdin) {
 			try {
 				session.process.stdin.write(data);
-				if (session.questionKeys && session.questionKeys !== 'answered' && session.questionKeys.includes(data)) {
+				if (session.questionKeys && session.questionKeys !== 'answered' && answersQuestion(data, session.questionKeys)) {
 					session.questionKeys = 'answered';
+				}
+				if (session.screenPermission && session.screenPermission !== 'answered'
+					&& answersQuestion(data, ['\r', '\x1b', '\x03', ...'0123456789'])) {
+					session.screenPermission = session.screenPermission === 'waiting' && session.capabilities?.hooks
+						? 'answered' : undefined;
+					session.pendingPrompt = undefined;
+					this.plugin.outputMonitor.answerPermission(sessionId);
+					this.updateSessionActivity(sessionId, 'user-input');
 				}
 				if (isPromptAnswer(data)) {
 					session.lastInputAt = Date.now();
@@ -813,6 +821,8 @@ export class SessionManager {
 	acceptOutput(id: string, event: OutputEvent, pollHooks?: () => void): boolean {
 		const session = this.sessions.get(id);
 		if (!session || session.startupScreen) return false;
+		// Claude's generic text rules also match the question already announced by PreToolUse.
+		if (session.blockedByQuestionHook && event.kind === 'action_needed' && !event.agentActivity) return false;
 		if (event.kind === 'activity_update' && session.questionKeys) {
 			if (session.questionKeys !== 'answered') return false;
 			session.questionKeys = undefined;
@@ -820,7 +830,13 @@ export class SessionManager {
 			return true;
 		}
 		const activity = screenActivity(session, event, pollHooks);
-		if (activity && event.kind === 'action_needed' && event.questionKeys) session.questionKeys = event.questionKeys;
+		if (activity && event.kind === 'action_needed') {
+			if (event.questionKeys) session.questionKeys = event.questionKeys;
+			if (event.permission) {
+				session.screenPermission = 'waiting';
+				session.answeredPermission = false;
+			}
+		}
 		if (activity) this.updateSessionActivity(id, activity);
 		else if (event.kind === 'screen' || (event.kind === 'action_needed' && event.agentActivity === 'blocked')
 			|| (event.kind === 'activity_update' && session.titleState === 'blocked')) return false;
@@ -829,9 +845,22 @@ export class SessionManager {
 
 	applyHook(id: string, event: HookEvent, notify: () => void): void {
 		const session = this.sessions.get(id);
+		// The screen already raised the alert. Consume its delayed Notification
+		// even if the user has since answered and the composer is back.
+		if (session?.screenPermission && event.rawNotificationType === 'permission_prompt') {
+			session.screenPermission = session.screenPermission === 'answered' ? undefined : 'confirmed';
+			session.answeredPermission = false;
+			session.pendingPrompt = undefined;
+			return;
+		}
 		dispatchHook(event, session, os.homedir(), notify, (activity, reply) => {
 			const wasBlocked = session?.agentActivity === 'blocked';
 			this.updateSessionActivity(id, activity, { reply, loggedAtMs: event.loggedAtMs, hook: true,
+				// Option lines can look like approvals even when the prompt itself is known.
+				question: event.toolName === 'AskUserQuestion',
+				onBlocked: () => {
+					if (event.questionTexts?.length) this.plugin.outputMonitor.rememberQuestions(id, event.questionTexts);
+				},
 				permission: event.rawNotificationType === 'permission_prompt' });
 			// A question's PreToolUse signal has no accompanying notification.
 			if (activity === 'hook-blocked' && event.notificationType === 'agent_event'
@@ -861,7 +890,8 @@ export class SessionManager {
 		const session = this.sessions.get(id);
 		if (!session || session.status !== 'running') return;
 		session.settlement?.render(text);
-		const screen = startupScreen(text) ?? session.runtime?.startup?.(session);
+		const screen = startupScreen(text, session.agentKind, session.runtime?.pendingPicker?.(session))
+			?? session.runtime?.startup?.(session);
 		const prompt = agents[session.agentKind].visiblePrompt;
 		if (prompt && session.capabilities?.hooks && session.blockedByHookAt === undefined) {
 			if (!screen && prompt.test(text)) {
@@ -898,7 +928,13 @@ export class SessionManager {
 	): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
+		const wasQuestion = session.blockedByQuestionHook;
+		const permission = session.screenPermission;
 		applyActivity(session, event, options, this.getReplyMode(sessionId), () => this.notifyChange());
+		if (permission && !session.screenPermission) this.plugin.outputMonitor.answerPermission(sessionId);
+		if (wasQuestion && !session.blockedByQuestionHook && !options.permission) {
+			this.plugin.outputMonitor.retireQuestion(sessionId);
+		}
 	}
 
 	updateSessionHeader(sessionId: string, headerText: string): void {

@@ -164,6 +164,19 @@ describe('parseHookLine()', () => {
 		expect(event!.agentSessionId).toBe('abc');
 	});
 
+	it('keeps only trimmed question text of at least 12 characters', () => {
+		const event = parseHookLine(JSON.stringify({
+			hook: 'pre-tool-use', tool_name: 'AskUserQuestion',
+			tool_input: { questions: [
+				{ question: '  Pick a mode?  ', header: 'Operation mode',
+					options: [{ label: 'Approve changes', description: 'Update all files' }] },
+				null, { question: 42 }, { question: '  Choose now?  ' },
+				{ question: 'Should we continue?', options: 'invalid' }
+			] }
+		}));
+		expect(event?.questionTexts).toEqual(['Pick a mode?', 'Should we continue?']);
+	});
+
 	it('leaves toolName undefined when tool_name is absent', () => {
 		const event = parseHookLine(JSON.stringify({
 			hook: 'notification',

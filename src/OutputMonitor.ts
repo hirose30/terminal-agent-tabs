@@ -13,7 +13,7 @@ import { matchRule, regions } from './agents/rules';
 
 export type OutputEvent =
 	| { kind: 'screen'; screen: 'idle' | 'working' | 'interrupted' }
-	| { kind: 'action_needed'; message: string; agentActivity?: 'blocked'; questionKeys?: readonly string[] }
+	| { kind: 'action_needed'; message: string; agentActivity?: 'blocked'; permission?: boolean; questionKeys?: readonly string[] }
 	| { kind: 'activity_update'; agentActivity: 'unblocked' }
 	| { kind: 'task_complete'; message: string }
 	| { kind: 'status_update'; message: string };
@@ -55,6 +55,8 @@ export class OutputMonitor {
 		blocked: boolean | 'question';
 		sampledPrompt?: boolean;
 		idleComposer?: RegExp;
+		agentKind?: OutputFeedContext['agentKind'];
+		permission?: { screen: string; answered: boolean };
 		onPrompt?: OutputFeedContext['onPrompt'];
 		sampleTimer: (() => void) | null;
 		lastNotifiedPattern: string;
@@ -63,6 +65,7 @@ export class OutputMonitor {
 		getVisibleText?: () => string;
 	}> = new Map();
 
+	private readonly questions = new Map<string, string[]>();
 	private listeners: Set<OutputEventCallback> = new Set();
 	private maxLastLines = 5;
 
@@ -90,6 +93,7 @@ export class OutputMonitor {
 		}
 		if (context) {
 			buf.profile = context.profile;
+			buf.agentKind = context.agentKind;
 			buf.idleComposer = definition(context.agentKind ?? context.profile).idleComposer;
 			buf.onPrompt = context.onPrompt;
 			buf.hooks = context.hooks ?? true;
@@ -151,6 +155,28 @@ export class OutputMonitor {
 		return this.sessionBuffers.get(sessionId)?.lastLine || '';
 	}
 
+	/** The hook can arrive before the first terminal output or after the dialog was drawn. */
+	rememberQuestions(sessionId: string, texts: string[]): void {
+		const previous = this.questions.get(sessionId) ?? [];
+		this.questions.set(sessionId, previous.concat(texts).slice(-8));
+	}
+
+	/** Discard buffered option lines before the next delayed action sample. */
+	retireQuestion(sessionId: string): void {
+		const buf = this.sessionBuffers.get(sessionId);
+		if (!buf) return;
+		buf.lastLines = [];
+	}
+
+	/** Allow the next command to use the same approval wording, even if the
+	 * two dialogs replace each other between samples. Ignore the old frame. */
+	answerPermission(sessionId: string): void {
+		const buf = this.sessionBuffers.get(sessionId);
+		if (!buf?.permission) return;
+		buf.permission.answered = true;
+		buf.lastLines = [];
+	}
+
 	/** A second approval can replace the first between two samples. */
 	answerPrompt(sessionId: string, data: string): void {
 		const buf = this.sessionBuffers.get(sessionId);
@@ -175,6 +201,7 @@ export class OutputMonitor {
 		buf?.idleTimer?.();
 		buf?.sampleTimer?.();
 		this.sessionBuffers.delete(sessionId);
+		this.questions.delete(sessionId);
 	}
 
 	private checkPatterns(sessionId: string, settled: boolean, rendered?: string): void {
@@ -190,9 +217,40 @@ export class OutputMonitor {
 		const recent = buf.lastLines.join('\n');
 		const screen = rendered ?? (buf.getVisibleText ? text : recent);
 		const input = regions(agent.promptRegion?.(screen) ?? screen, recent);
-		const rule = matchRule(agent.screens, input, buf.hooks);
+		const questions = this.questions.get(sessionId);
+		if (questions) {
+			input.recentActions = buf.lastLines.filter(line =>
+				!questions.some(text => line.includes(text))).join('\n');
+		}
+		// A fallback profile supplies generic notifications, but the actual
+		// agent still owns its rendered permission dialogs.
+		const actual = buf.agentKind ? definition(buf.agentKind) : agent;
+		const renderedRule = matchRule(actual.screens, input, buf.hooks);
+		const rule = actual === agent || renderedRule?.outcome.type === 'screen'
+			? renderedRule : matchRule(agent.screens, input, buf.hooks);
 		const outcome = rule?.outcome;
 		if (rendered !== undefined && !(outcome?.type === 'screen' && outcome.state === 'working')) return;
+		// A structured approval is actionable on the first sample. Never replay
+		// its option text through the delayed generic notification rules.
+		if (outcome?.type === 'screen' && outcome.permission) {
+			const pattern = outcome.message;
+			const message = typeof pattern === 'string' ? pattern : (pattern && input.lines.match(pattern)?.[0]) ?? '';
+			buf.lastLines = [];
+			if (buf.permission && (!buf.permission.answered || buf.permission.screen === input.lines)) return;
+			if (this.emit(sessionId, { kind: 'action_needed', agentActivity: 'blocked', permission: true, message })) {
+				buf.permission = { screen: input.lines, answered: false };
+				buf.lastNotifiedPattern = '';
+			}
+			return;
+		}
+		if (buf.permission !== undefined) {
+			// Navigation or a partial redraw can temporarily hide the selected row.
+			if (!buf.permission.answered) {
+				buf.lastLines = [];
+				return;
+			}
+			buf.permission = undefined;
+		}
 		const blocked = outcome?.type === 'screen' && outcome.state === 'blocked';
 		if (agent.screenDelayMs && !settled) {
 			if (buf.hooks && buf.idleComposer?.test(input.lines)) {
@@ -243,6 +301,7 @@ export class OutputMonitor {
 			buf.sampleTimer?.();
 		}
 		this.sessionBuffers.clear();
+		this.questions.clear();
 		this.listeners.clear();
 	}
 }

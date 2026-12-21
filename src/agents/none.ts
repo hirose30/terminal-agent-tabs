@@ -4,7 +4,8 @@ import type { Rule } from './rules';
 
 function recent(patterns: RegExp[], notification: 'action_needed' | 'task_complete', priority: number): Rule[] {
 	return patterns.map((pattern, index) => ({
-		id: notification + index, priority: priority - index, region: 'recent', all: [pattern],
+		id: notification + index, priority: priority - index,
+		region: notification === 'action_needed' ? 'recentActions' : 'recent', all: [pattern],
 		outcome: { type: 'notify', notification }
 	}));
 }

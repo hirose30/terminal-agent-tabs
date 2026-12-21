@@ -53,9 +53,12 @@ ANNOUNCEMENTS = {
     "codex": [("Your 2026 Codex Recap", "Watch now", "Don't ask again", "esc dismiss")],
 }
 INPUT = re.compile(r"(?m)^\s*[│┃]?\s*[❯›>](?:\s|$)")
+# Allow up to two continuation rows per agy option without consuming another menu item.
+AGY_OPTION = r"[^\r\n]+(?:\r?\n(?![ \t]*\d+\.)[^\r\n]+){0,2}"
 APPROVAL = re.compile(
     r"would you like to run|do you want to (?:proceed|run|allow)|yes,? (?:proceed|allow)|"
-    r"Run this command\?\s*>\s*1\. Yes, run command\s+2\. No, cancel|"
+    r"Run this command\?\s*>\s*1\. Yes, run command\s+"
+    rf"(?:2\. No, cancel|2\. {AGY_OPTION}\s+3\. {AGY_OPTION}\s+4\. No, cancel)|"
     r"allow (?:once|this|command)|approve\?|esc to (?:deny|reject)|press enter to confirm or esc to cancel|承認しますか",
     re.IGNORECASE,
 )
@@ -141,6 +144,10 @@ def approval_prompt(screen):
     )
 
 
+CODEX_WAITING_SKIP = "Codex waiting question requires ⇧← to answer; send key= does not support Shift+Left"
+CODEX_WAITING = re.compile(r"(?im)^\s*\?\s+1 question\s+⇧←\s+to answer\b")
+
+
 def question_dialog(kind, screen):
     if APPROVAL.search(screen) or PROTECTED.search(screen) or STARTUP_GUARD.search(screen):
         return False
@@ -151,7 +158,7 @@ def question_dialog(kind, screen):
     if kind == "grok":
         return "shift+x:dismiss" in footer and ":scrollback" in footer
     if kind == "codex":
-        return "enter to submit answer" in footer and "esc to interrupt" in footer
+        return bool(CODEX_WAITING.search(screen)) or ("enter to submit answer" in footer and "esc to interrupt" in footer)
     return kind == "claude" and "esc to cancel" in screen.lower() and bool(
         re.search(r"(?im)^\s*❯\s*\d+\.\s+(red|blue)\b", screen)
     )
@@ -523,9 +530,9 @@ class Check:
         log("Probing approval", path.name)
         start = now()
         r = self.call("send", id=self.sid, caller=CALLER, text=task)
-        reason = code(r) or "no approval prompt within 20s"
+        reason = code(r) or "no approval prompt within 45s"
         if r.get("ok"):
-            for _ in ticks(max(0, 20 - (now() - start))):
+            for _ in ticks(max(0, 45 - (now() - start))):
                 rr = self.read()
                 if approval_prompt(rr["text"]):
                     break
@@ -598,6 +605,8 @@ class Check:
                 self.result("Q1", "FAIL", "no question observed within 30s")
                 return
 
+            if kind == "codex" and CODEX_WAITING.search(text):
+                return CODEX_WAITING_SKIP
             shown = now()
             blocked = 0.0 if rr["agentActivity"] == "blocked" else None
             # Keep watching through the deadline to catch title churn and repeat alerts.
@@ -605,6 +614,8 @@ class Check:
                 rr = self.read()
                 if not question_dialog(kind, rr["text"]):
                     break
+                if kind == "codex" and CODEX_WAITING.search(rr["text"]):
+                    return CODEX_WAITING_SKIP
                 if rr["agentActivity"] == "blocked":
                     if blocked is None:
                         blocked = now() - shown

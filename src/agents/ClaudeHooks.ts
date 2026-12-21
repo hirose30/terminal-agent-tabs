@@ -112,6 +112,22 @@ export function preToolUseActivityEvent(
 	return toolName === 'AskUserQuestion' ? 'hook-blocked' : null;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function questionTexts(input: unknown): string[] {
+	if (!isRecord(input) || !Array.isArray(input.questions)) return [];
+	const texts: string[] = [];
+	for (const item of input.questions) {
+		if (!isRecord(item) || typeof item.question !== 'string') continue;
+		// Short fragments and option labels can also occur in unrelated approvals.
+		const question = item.question.trim();
+		if ([...question].length >= 12) texts.push(question);
+	}
+	return texts;
+}
+
 export function parseClaude(payload: Record<string, unknown>, common: Partial<HookEvent>, rawEventType: string, message: string, source: string): HookEvent {
 	const { tatSessionId, loggedAtMs, agentSessionId } = common;
 	const rawNotificationType =
@@ -133,6 +149,7 @@ export function parseClaude(payload: Record<string, unknown>, common: Partial<Ho
 		agentSessionId,
 		rawNotificationType,
 		toolName,
+		...(toolName === 'AskUserQuestion' && { questionTexts: questionTexts(payload.tool_input) }),
 		lastAssistantMessage: rawEventType.toLowerCase() === 'stop' && typeof payload.last_assistant_message === 'string'
 			? payload.last_assistant_message : undefined
 	};

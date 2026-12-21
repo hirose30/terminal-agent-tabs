@@ -39,7 +39,7 @@ export const codex: Definition = {
 		{ id: 'plain', priority: 10, region: 'title', all: [/[\s\S]/], outcome: { type: 'title', state: 'idle', clearsBlocked: true } }
 	],
 	startup: [{
-		id: 'resume-picker', priority: 20, region: 'flat',
+		id: 'resume-picker', requiresPicker: true, priority: 20, region: 'flat',
 		all: [/\bresume (?:a |an )?(?:previous |existing )?(?:session|conversation|thread)\b/i,
 			/\benter (?:to )?(?:resume|select|confirm)\b|\besc (?:to )?(?:start |new |cancel|quit)/i],
 		outcome: { type: 'startup', kind: 'Confirmation', reason: 'Codex session picker' }

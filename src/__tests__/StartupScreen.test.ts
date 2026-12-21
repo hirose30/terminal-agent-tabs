@@ -13,8 +13,9 @@ describe('startup screens', () => {
 
 	it('recognizes Recap even with a visible input and wrapped footer', () => {
 		const screen = 'Your 2026 Codex Recap\n› Watch now\n Don’t ask again for 2026\n↑↓ choose · enter select · esc\ndismiss · type to continue\n› Ask Codex to do anything';
-		expect(startupScreen(screen)).toBe('Announcement: Your 2026 Codex Recap');
-		expect(startupScreen(screen.replace('esc\ndismiss', ''))).toBeUndefined();
+		expect(startupScreen(screen, 'claude')).toBeUndefined();
+		expect(startupScreen(screen, 'codex')).toBe('Announcement: Your 2026 Codex Recap');
+		expect(startupScreen(screen.replace('esc\ndismiss', ''), 'codex')).toBeUndefined();
 	});
 
 	it('keeps sign-in and consent separate from announcements', () => {

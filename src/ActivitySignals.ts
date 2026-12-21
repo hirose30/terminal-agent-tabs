@@ -45,10 +45,12 @@ export interface ActivityOptions {
 	loggedAtMs?: number;
 	hook?: boolean;
 	permission?: boolean;
+	question?: boolean;
+	onBlocked?: () => void;
 }
 
 export function applyActivity(session: Session, event: AgentActivityEvent,
-	{ source, reply, loggedAtMs, hook, permission }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
+	{ source, reply, loggedAtMs, hook, permission, question, onBlocked }: ActivityOptions, mode: ReplyMode, changed: () => void): void {
 	// The trailing composer sample may run after a new prompt has been sent.
 	const composer = event === 'screen-idle' && session.capabilities?.hooks;
 	const sampled = !hook && (composer || event === 'screen-ready' || event === 'hook-stop');
@@ -66,6 +68,8 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		}
 	}
 	if (session.startupScreen && event !== 'screen-blocked') return;
+	// An approval can remain visible while Claude continues retitling the tab.
+	if (session.screenPermission && session.screenPermission !== 'answered' && event.startsWith('osc-')) return;
 	// Spinners, busy titles and navigation can continue behind a question.
 	if (session.questionKeys && event !== 'screen-blocked' && event !== 'hook-stop') return;
 	if (event === 'screen-ready' && session.agentActivity === 'working') return;
@@ -93,6 +97,7 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		const shown = Math.min(at, session.pendingPrompt ?? at);
 		session.pendingPrompt = undefined;
 		if ((session.lastInputAt ?? -Infinity) > shown) return;
+		onBlocked?.();
 	} else if (hook || event === 'hook-stop') {
 		// An accepted picker can follow a buffered spinner. A Stop for
 		// that picker still applies while it owns the blocked state.
@@ -104,8 +109,12 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	}
 	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
 		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;
-	if (event === 'hook-stop') session.questionKeys = undefined;
+	if (event === 'hook-stop') {
+		session.questionKeys = undefined;
+		if (session.screenPermission !== 'answered') session.screenPermission = undefined;
+	}
 	session.blockedByHookAt = event === 'hook-blocked' ? at : undefined;
+	session.blockedByQuestionHook = event === 'hook-blocked' && question;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {
 		session.runtime?.title(session, event === 'osc-working');
 	}

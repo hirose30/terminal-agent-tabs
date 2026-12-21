@@ -95,11 +95,14 @@ export interface Session {
 	lastInputAt?: number;
 	lastSubmissionAt?: number;
 	blockedByHookAt?: number;
+	blockedByQuestionHook?: boolean;
 	/** A rendered question owns blocked until an answer and a changed screen. */
 	questionKeys?: readonly string[] | 'answered';
 	actionNeededCount?: number;
 	pendingPrompt?: number;
 	answeredPermission?: boolean;
+	/** A rendered approval can precede its Notification hook by several seconds. */
+	screenPermission?: 'waiting' | 'confirmed' | 'answered';
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
