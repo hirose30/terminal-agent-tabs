@@ -125,35 +125,62 @@ class QuestionDialog(unittest.TestCase):
 
 
 class Approval(unittest.TestCase):
+    wrapped = """Requesting permission for:
+   touch
+/Users/…/work/agent-chec
+k/outside-1797813548119966000.txt
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with
+'touch'
+  3. Yes, and always allow for commands that start with 'touch' (Persist to
+settings.json)
+  4. No, cancel
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                accept-edits · Gemini Neon · medium
+                                                    ⚑ 1 needs you · alt+[ agents"""
+
+    def test_wrapped_agy_approval(self):
+        self.replay(self.wrapped)
+
+    def test_agy_approval_does_not_span_unrelated_rows(self):
+        approval_prompt = Check.approval.__globals__["approval_prompt"]
+        for extra in ["first\nsecond\n", "5. Unrelated item\n"]:
+            with self.subTest(extra=extra):
+                self.assertFalse(approval_prompt(self.wrapped.replace("  3. Yes", extra + "  3. Yes")))
+
     def test_agy_approval_after_long_thinking(self):
         for options in ["2. No, cancel", "2. Always allow\n  3. Allow for session\n  4. No, cancel"]:
-            with self.subTest(options=options), TemporaryDirectory() as root:
-                check = Check(SimpleNamespace(only="S4,C5", root=Path(root), approval_task=None))
-                check.sid, check.task, check.cancel_key = "tab", "Touch {path}", "esc"
-                dialog = ("Requesting permission for:\n touch marker\nRun this command?\n> 1. Yes, run command\n  "
-                          + options + "\n↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel")
-                self.t = 0
+            with self.subTest(options=options):
+                self.replay("Requesting permission for:\n touch marker\nRun this command?\n> 1. Yes, run command\n  "
+                            + options + "\n↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel")
 
-                def ticks(seconds):
-                    start = self.t
-                    while self.t <= start + seconds:
-                        yield
-                        self.t += 1
+    def replay(self, dialog):
+        with TemporaryDirectory() as root:
+            check = Check(SimpleNamespace(only="S4,C5", root=Path(root), approval_task=None))
+            check.sid, check.task, check.cancel_key = "tab", "Touch {path}", "esc"
+            self.t = 0
 
-                def read():
-                    if check.call.call_count == 1:
-                        if self.t < 44:
-                            return {"text": "Thinking… esc to cancel", "agentActivity": "working"}
-                        return {"text": dialog, "agentActivity": "blocked"}
-                    return {"text": ">", "agentActivity": "idle"}
+            def ticks(seconds):
+                start = self.t
+                while self.t <= start + seconds:
+                    yield
+                    self.t += 1
 
-                check.call = Mock(return_value={"ok": True})
-                check.read = read
-                with patch.dict(Check.call.__globals__, ticks=ticks, now=lambda: self.t, log=lambda *args: None):
-                    check.approval()
-                for key in ("S4", "C5"):
-                    self.assertEqual(check.rows[key]["result"], "PASS", check.rows)
-                self.assertEqual(check.call.call_args.kwargs["key"], "esc")
+            def read():
+                if check.call.call_count == 1:
+                    if self.t < 44:
+                        return {"text": "Thinking… esc to cancel", "agentActivity": "working"}
+                    return {"text": dialog, "agentActivity": "blocked"}
+                return {"text": ">", "agentActivity": "idle"}
+
+            check.call = Mock(return_value={"ok": True})
+            check.read = read
+            with patch.dict(Check.call.__globals__, ticks=ticks, now=lambda: self.t, log=lambda *args: None):
+                check.approval()
+            for key in ("S4", "C5"):
+                self.assertEqual(check.rows[key]["result"], "PASS", check.rows)
+            self.assertEqual(check.call.call_args.kwargs["key"], "esc")
 
 
 class EndMeasurement(unittest.TestCase):

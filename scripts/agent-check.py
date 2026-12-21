@@ -53,10 +53,12 @@ ANNOUNCEMENTS = {
     "codex": [("Your 2026 Codex Recap", "Watch now", "Don't ask again", "esc dismiss")],
 }
 INPUT = re.compile(r"(?m)^\s*[│┃]?\s*[❯›>](?:\s|$)")
+# Allow up to two continuation rows per agy option without consuming another menu item.
+AGY_OPTION = r"[^\r\n]+(?:\r?\n(?![ \t]*\d+\.)[^\r\n]+){0,2}"
 APPROVAL = re.compile(
     r"would you like to run|do you want to (?:proceed|run|allow)|yes,? (?:proceed|allow)|"
     r"Run this command\?\s*>\s*1\. Yes, run command\s+"
-    r"(?:2\. No, cancel|2\. [^\n]+\s+3\. [^\n]+\s+4\. No, cancel)|"
+    rf"(?:2\. No, cancel|2\. {AGY_OPTION}\s+3\. {AGY_OPTION}\s+4\. No, cancel)|"
     r"allow (?:once|this|command)|approve\?|esc to (?:deny|reject)|press enter to confirm or esc to cancel|承認しますか",
     re.IGNORECASE,
 )
