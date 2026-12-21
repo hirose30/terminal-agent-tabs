@@ -1195,3 +1195,128 @@ it.each([
 	expect(actions).toEqual([approval]);
 	monitor.destroy();
 });
+
+const bashApproval = ` Bash command
+ Create an empty marker file in the agent-check folder
+╌╌
+ │ touch /Users/…/outside-1797811319156445000.txt
+╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /Users/…/agent-check from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`;
+
+const fileApproval = ` Create file
+ Notes.md
+╌╌
+  1 hello
+╌╌
+ Do you want to create Notes.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`;
+
+function claudeApprovalTab(hooks = true) {
+	const { manager, session, notify, notifyTerminal } = tab('claude', hooks);
+	const monitor = manager['plugin'].outputMonitor;
+	const actions: string[] = [];
+	monitor.onEvent((id, event) => {
+		if (!manager.acceptOutput(id, event)) return false;
+		if (event.kind === 'action_needed') actions.push(event.message);
+	});
+	manager.updateSessionActivity('tab', 'osc-idle');
+	const draw = (text: string) => {
+		monitor.feed('tab', text, { agentKind: 'claude', profile: manager.getOutputDetectionProfile('tab'),
+			hooks, getVisibleText: () => text });
+		manager.checkStartupScreen('tab', text);
+		monitor.sample('tab', text);
+		vi.advanceTimersByTime(250);
+	};
+	const permission = () => manager.applyHook('tab', parseHookLine(JSON.stringify({
+		hook: 'Notification', notification_type: 'permission_prompt', tat_session_id: 'tab', tat_logged_at: Date.now()
+	}))!, notify);
+	return { manager, session, notify, notifyTerminal, monitor, actions, draw, permission };
+}
+
+for (const hooks of [true, false]) {
+	it.each(['1', '\r', '\x1b', '\x03'])('blocks Claude approvals at first sample and clears on %j, hooks ' + hooks, key => {
+		const { manager, session, monitor, actions, draw } = claudeApprovalTab(hooks);
+		draw(bashApproval);
+		expect(session.agentActivity).toBe('blocked');
+		expect(actions).toEqual(['Do you want to proceed?']);
+		draw('');
+		draw(bashApproval);
+		expect(actions).toHaveLength(1);
+		manager.writeToSession('tab', '\x1b[B');
+		manager.updateSessionActivity('tab', 'osc-working');
+		draw(bashApproval.replace('❯ 1.', '  1.').replace('  2.', '❯ 2.'));
+		vi.advanceTimersByTime(3000);
+		expect(session.agentActivity).toBe('blocked');
+		manager.writeToSession('tab', key);
+		expect(session.agentActivity).not.toBe('blocked');
+		draw(fileApproval);
+		expect(session.agentActivity).toBe('blocked');
+		vi.advanceTimersByTime(3500);
+		expect(actions).toEqual(['Do you want to proceed?', 'Do you want to create Notes.md?']);
+		manager.writeToSession('tab', key);
+		draw('────\n❯\n────');
+		vi.advanceTimersByTime(3500);
+		expect(session.agentActivity).not.toBe('blocked');
+		expect(actions).toHaveLength(2);
+		monitor.destroy();
+	});
+}
+
+it.each(['before', 'after'])('consumes a late Claude permission hook %s the answer without another alert', timing => {
+	const { manager, session, notify, notifyTerminal, monitor, actions, draw, permission } = claudeApprovalTab();
+	draw(bashApproval);
+	vi.advanceTimersByTime(8500);
+	expect(session.agentActivity).toBe('blocked');
+	if (timing === 'before') permission();
+	expect(session.agentActivity).toBe('blocked');
+	manager.updateSessionActivity('tab', 'user-input');
+	manager.writeToSession('tab', '\x1b');
+	draw('────\n❯\n────');
+	if (timing === 'after') permission();
+	expect(session.agentActivity).not.toBe('blocked');
+	expect(actions).toEqual(['Do you want to proceed?']);
+	draw(fileApproval);
+	permission();
+	expect(session.agentActivity).toBe('blocked');
+	expect(actions).toEqual(['Do you want to proceed?', 'Do you want to create Notes.md?']);
+	expect(notify).not.toHaveBeenCalled();
+	expect(notifyTerminal).not.toHaveBeenCalled();
+	monitor.destroy();
+});
+
+it.each([
+	'Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel',
+	'⎿ · Do you want to proceed? → Yes',
+	'────\n❯ Do you want to proceed?\n────',
+	'Do you want to proceed?',
+	'Do you want to proceed?\nSome other text\n❯ 1. Yes\nEsc to cancel'
+])('does not block a Claude non-approval screen %j', text => {
+	const { session, monitor, actions, draw } = claudeApprovalTab();
+	draw(text);
+	expect(actions).toEqual([]);
+	vi.advanceTimersByTime(3000);
+	expect(session.agentActivity).toBe('idle');
+	monitor.destroy();
+});
+
+it('ignores a stale Claude approval frame but alerts for a new command with the same question', () => {
+	const { manager, session, actions, draw, monitor } = claudeApprovalTab();
+	draw(bashApproval);
+	manager.writeToSession('tab', '1');
+	draw(bashApproval);
+	expect(session.agentActivity).not.toBe('blocked');
+	draw(bashApproval.replace('outside-1797811319156445000', 'another-file'));
+	expect(session.agentActivity).toBe('blocked');
+	expect(actions).toEqual(['Do you want to proceed?', 'Do you want to proceed?']);
+	monitor.destroy();
+});

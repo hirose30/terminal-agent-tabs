@@ -99,6 +99,19 @@ class QuestionDialog(unittest.TestCase):
                 row, _ = self.replay("agy", self.agy, **kwargs)
                 self.assertEqual(row["result"], "FAIL", row)
 
+    def test_codex_waiting_question_skips_without_escape(self):
+        dialog = "? Which color do you prefer? • Red • Blue\n? 1 question ⇧← to answer"
+        row, keys = self.replay("codex", dialog)
+        self.assertEqual(row["result"], "SKIP", row)
+        self.assertIn("⇧←", row["evidence"])
+        self.assertEqual(keys, [])
+
+    def test_codex_plan_question_still_uses_escape(self):
+        dialog = "Question 1/1\nWhich color?\nEnter to submit answer · Esc to interrupt"
+        row, keys = self.replay("codex", dialog)
+        self.assertEqual(row["result"], "PASS", row)
+        self.assertEqual(keys, ["esc"])
+
     def test_plain_question_skips_without_answer(self):
         row, keys = self.replay("codex", self.printed)
         self.assertEqual(row["result"], "SKIP")
@@ -109,6 +122,38 @@ class QuestionDialog(unittest.TestCase):
         row, keys = self.replay("grok", self.grok, replacement="Requesting permission for: pwd\n" + self.grok)
         self.assertNotEqual(row["result"], "PASS")
         self.assertEqual(keys, [])
+
+
+class Approval(unittest.TestCase):
+    def test_agy_approval_after_long_thinking(self):
+        for options in ["2. No, cancel", "2. Always allow\n  3. Allow for session\n  4. No, cancel"]:
+            with self.subTest(options=options), TemporaryDirectory() as root:
+                check = Check(SimpleNamespace(only="S4,C5", root=Path(root), approval_task=None))
+                check.sid, check.task, check.cancel_key = "tab", "Touch {path}", "esc"
+                dialog = ("Requesting permission for:\n touch marker\nRun this command?\n> 1. Yes, run command\n  "
+                          + options + "\n↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel")
+                self.t = 0
+
+                def ticks(seconds):
+                    start = self.t
+                    while self.t <= start + seconds:
+                        yield
+                        self.t += 1
+
+                def read():
+                    if check.call.call_count == 1:
+                        if self.t < 44:
+                            return {"text": "Thinking… esc to cancel", "agentActivity": "working"}
+                        return {"text": dialog, "agentActivity": "blocked"}
+                    return {"text": ">", "agentActivity": "idle"}
+
+                check.call = Mock(return_value={"ok": True})
+                check.read = read
+                with patch.dict(Check.call.__globals__, ticks=ticks, now=lambda: self.t, log=lambda *args: None):
+                    check.approval()
+                for key in ("S4", "C5"):
+                    self.assertEqual(check.rows[key]["result"], "PASS", check.rows)
+                self.assertEqual(check.call.call_args.kwargs["key"], "esc")
 
 
 class EndMeasurement(unittest.TestCase):

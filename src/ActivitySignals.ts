@@ -68,6 +68,8 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 		}
 	}
 	if (session.startupScreen && event !== 'screen-blocked') return;
+	// An approval can remain visible while Claude continues retitling the tab.
+	if (session.screenPermission && session.screenPermission !== 'answered' && event.startsWith('osc-')) return;
 	// Spinners, busy titles and navigation can continue behind a question.
 	if (session.questionKeys && event !== 'screen-blocked' && event !== 'hook-stop') return;
 	if (event === 'screen-ready' && session.agentActivity === 'working') return;
@@ -107,7 +109,10 @@ export function applyActivity(session: Session, event: AgentActivityEvent,
 	}
 	if (!hook && event.startsWith('osc-') && session.blockedByHookAt !== undefined
 		&& (event === 'osc-idle' || (session.lastInputAt ?? -Infinity) <= session.blockedByHookAt)) return;
-	if (event === 'hook-stop') session.questionKeys = undefined;
+	if (event === 'hook-stop') {
+		session.questionKeys = undefined;
+		if (session.screenPermission !== 'answered') session.screenPermission = undefined;
+	}
 	session.blockedByHookAt = event === 'hook-blocked' ? at : undefined;
 	session.blockedByQuestionHook = event === 'hook-blocked' && question;
 	if (observed && !hook && (event === 'osc-working' || event === 'osc-clear-idle')) {

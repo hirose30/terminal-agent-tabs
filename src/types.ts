@@ -101,6 +101,8 @@ export interface Session {
 	actionNeededCount?: number;
 	pendingPrompt?: number;
 	answeredPermission?: boolean;
+	/** A rendered approval can precede its Notification hook by several seconds. */
+	screenPermission?: 'waiting' | 'confirmed' | 'answered';
 	readiness?: import('./AgentReadiness').Readiness;
 	agentActivity: AgentActivityState;
 	agentActivityChangedAt: Date | null;
