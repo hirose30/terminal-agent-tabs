@@ -4,12 +4,27 @@ All notable changes to Terminal Agent Tabs are documented here.
 
 ## 1.5.0 - 2026-12-21
 
+Codex, Grok and Antigravity CLI (agy) tabs now work like Claude Code tabs.
+Each tab shows whether its agent is working, waiting for you or idle,
+alerts you when a turn finishes or the agent asks for approval, returns its
+full last answer through `reply`, and reopens the same conversation when
+Obsidian restores it. Agents can hand work to all four through the CLI
+commands. See "Supported agents" in the README for what each agent gets.
+
+### When you update
+
+- On first launch TAT writes hooks for Grok and agy (see "Managed hooks for
+  Grok and agy" below). Turn off "Install managed hooks" to prevent this.
+- A Codex tab saved without a conversation ID opens Codex's session picker
+  once. Pick the conversation, or press Esc to start a new one.
+
 ### Added
 
 - **Grok and agy tabs.** TAT recognizes Grok and Antigravity CLI (`agy`).
   Their tabs show working, waiting for you and idle, alert when a turn
   finishes, return the last answer through `reply`, and reopen the same
-  conversation when Obsidian restores the tab.
+  conversation when Obsidian restores the tab. An agy tab takes its
+  conversation's name once agy shows it in the terminal title.
 - **Managed hooks for Grok and agy.** On first launch TAT writes
   `~/.grok/hooks/terminal-agent-tabs.json` and adds a `terminal-agent-tabs`
   entry to `~/.gemini/config/hooks.json`. The hooks do nothing outside TAT
@@ -30,6 +45,9 @@ All notable changes to Terminal Agent Tabs are documented here.
 
 ### Changed
 
+- Claude Code approval prompts turn the tab to "waiting for you" and alert
+  as soon as they appear, also with Claude's hooks off. Before, the tab
+  changed only when Claude's notification arrived several seconds later.
 - A tab's state changes as soon as the agent reports the end of a turn.
   `wait since=` also waits until the screen stops changing, so a `read`
   right after it sees the whole answer.

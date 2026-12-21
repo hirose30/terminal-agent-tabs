@@ -130,12 +130,31 @@ if gh release view "${NEW_VERSION}" --repo hirose30/terminal-agent-tabs >/dev/nu
 		--clobber \
 		"${ASSETS[@]}"
 else
+	# The release notes are this version's CHANGELOG entry (without its heading).
+	NOTES_FILE="$(mktemp)"
+	awk -v ver="${NEW_VERSION}" '
+		index($0, "## " ver " ") == 1 || $0 == "## " ver { found = 1; next }
+		found && /^## / { exit }
+		found { print }
+	' CHANGELOG.md | awk '
+		# GitHub shows line breaks inside a paragraph, so join wrapped lines.
+		function flush() { if (buf != "") { print buf; buf = "" } }
+		/^[[:space:]]*$/ { flush(); print ""; next }
+		/^#/ { flush(); print; next }
+		/^- / { flush(); buf = $0; next }
+		{ line = $0; sub(/^[[:space:]]+/, "", line); buf = (buf == "") ? line : buf " " line }
+		END { flush() }
+	' > "${NOTES_FILE}"
+	if ! grep -q '[^[:space:]]' "${NOTES_FILE}"; then
+		echo "See CHANGELOG.md for details." > "${NOTES_FILE}"
+	fi
 	echo "Creating GitHub release..."
 	gh release create "${NEW_VERSION}" \
 		--repo hirose30/terminal-agent-tabs \
 		--title "${NEW_VERSION}" \
-		--notes "See CHANGELOG.md for details." \
+		--notes-file "${NOTES_FILE}" \
 		"${ASSETS[@]}"
+	rm -f "${NOTES_FILE}"
 fi
 
 echo ""
