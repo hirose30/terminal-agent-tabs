@@ -71,6 +71,18 @@ commands. See "Supported agents" in the README for what each agent gets.
   folder. They show Codex's session picker; the conversation you pick, or
   a new one, is remembered for the next restore.
 
+### Known limitations
+
+- An agy tab keeps its default name (such as "agy Session") until agy first
+  stops for an approval or a question. agy writes its conversation name to
+  the terminal title only then.
+- A Codex multiple-choice question turns the tab to "waiting for you" but
+  raises no alert, and the CLI commands cannot answer it (Codex needs
+  Shift+Left). Answer it in the tab.
+- In a tab narrower than about 80 columns, Grok's and agy's status line
+  wraps, and a multiple-choice question may not turn the tab to "waiting for
+  you".
+
 ## 1.4.0 - 2026-12-20
 
 ### Added

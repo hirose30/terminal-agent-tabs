@@ -47,6 +47,12 @@ When Obsidian restores a Codex tab, TAT resumes the conversation the tab had. A 
 
 Codex tabs show a task completion notification for each completed turn in the conversation file. A recorded interruption ends the turn silently. If the file is unavailable, TAT uses a working-to-idle title change and cannot tell whether the turn was interrupted.
 
+### Known limitations
+
+- An agy tab keeps its default name (such as "agy Session") until agy first stops for an approval or a question. agy writes its conversation name to the terminal title only then, and TAT takes the name from the title.
+- A Codex multiple-choice question turns the tab to waiting for you but raises no alert. The CLI commands cannot answer it, because Codex needs Shift+Left to reach the answer. Answer it in the tab.
+- In a tab narrower than about 80 columns, Grok's and agy's status line wraps, and a multiple-choice question may not turn the tab to waiting for you. Widen the tab if a question goes unnoticed.
+
 ## Requirements
 
 - Obsidian Desktop 1.0.0+
